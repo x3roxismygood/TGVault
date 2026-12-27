@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!install_cloudreve.py
+!requirements.txt
+!drive
+!drive/*.py
+drive/__pycache__

@@ -1,0 +1,24 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate compose and build
+        run: |
+          docker compose config --quiet
+          docker build -t telegramdrive-ci .
+      - name: Test with official Cloudreve and simulated Telegram
+        run: |
+          docker run --rm --entrypoint sh \
+            -v "$PWD/tests:/app/tests:ro" -v "$PWD/pytest.ini:/app/pytest.ini:ro" \
+            -e CLOUDREVE_BIN=/usr/local/bin/cloudreve telegramdrive-ci -ec '
+              python -m pip install --user pytest pytest-asyncio
+              python -m pytest -p no:cacheprovider -q
+            '
