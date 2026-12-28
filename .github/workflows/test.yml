@@ -13,12 +13,13 @@ jobs:
       - name: Validate compose and build
         run: |
           docker compose config --quiet
-          docker build -t telegramdrive-ci .
-      - name: Test bundled Cloudreve UI and simulated Telegram
+          docker build -t tgvault-ci .
+      - name: Test bundled TGVault UI and simulated Telegram
         run: |
           docker run --rm --entrypoint sh \
+            -v "$PWD/Design:/app/Design:ro" \
             -v "$PWD/tests:/app/tests:ro" -v "$PWD/pytest.ini:/app/pytest.ini:ro" \
-            telegramdrive-ci -ec '
+            tgvault-ci -ec '
               python -m pip install --user pytest pytest-asyncio
               python -m pytest -p no:cacheprovider -q
             '

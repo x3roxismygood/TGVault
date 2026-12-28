@@ -13,6 +13,7 @@ from .catalog import (
     NODES,
     ROOT,
     TRASH,
+    canonical_uri,
     check_name,
     child,
     create,
@@ -61,9 +62,18 @@ def timestamp(value):
     return datetime.fromtimestamp(value or 0, UTC).isoformat()
 
 
+URI_SCHEMES = ("cloudreve", "tgvault", "telegramdrive")
+
+
+def client_scheme(uri):
+    # A cached frontend validates every tree entry against its own URI prefix.
+    scheme = urlsplit(uri).scheme
+    return scheme if scheme in URI_SCHEMES else "cloudreve"
+
+
 def parts(uri):
     u = urlsplit(uri)
-    if u.scheme != "cloudreve" or u.hostname not in ("my", "trash"):
+    if u.scheme not in URI_SCHEMES or u.hostname not in ("my", "trash"):
         raise ValueError("Ruta no disponible")
     path = [unquote(p) for p in u.path.split("/") if p]
     for name in path:
@@ -89,18 +99,18 @@ def resolve(db, uri, *, parent=False, create_dirs=False):
     return item
 
 
-def uri_for(db, item):
+def uri_for(db, item, scheme="cloudreve"):
     names = []
     while item not in (ROOT, TRASH):
         row = node(db, item)
         names.append(quote(row["label"], safe=""))
         item = row["ParentId"]
-    return ("cloudreve://my/" if item == ROOT else "cloudreve://trash/") + "/".join(
+    return (f"{scheme}://my/" if item == ROOT else f"{scheme}://trash/") + "/".join(
         reversed(names)
     )
 
 
-def describe(db, item, extended=False):
+def describe(db, item, extended=False, *, scheme="cloudreve"):
     if item == TRASH:
         return {
             "id": TRASH,
@@ -108,18 +118,18 @@ def describe(db, item, extended=False):
             "name": "",
             "capability": BIN_CAP,
             "size": 0,
-            "path": "cloudreve://trash/",
+            "path": f"{scheme}://trash/",
             "created_at": timestamp(0),
             "updated_at": timestamp(0),
         }
     row = node(db, item)
-    uri = uri_for(db, item)
+    uri = uri_for(db, item, scheme)
     attrs = json.loads(row["attrs"] or "{}")
     if row["old_name"]:
         try:
-            base = uri_for(db, row["old_parent"])
+            base = uri_for(db, row["old_parent"], scheme)
         except ValueError:
-            base = "cloudreve://my/"
+            base = f"{scheme}://my/"
         attrs["sys:restore_uri"] = (
             base.rstrip("/") + "/" + quote(row["old_name"], safe="")
         )
@@ -131,7 +141,7 @@ def describe(db, item, extended=False):
         "created_at": timestamp(row["TimeCreation"]),
         "updated_at": timestamp(row["TimeUpdate"] or row["TimeCreation"]),
         "path": uri,
-        "capability": BIN_CAP if uri.startswith("cloudreve://trash") else CAP,
+        "capability": BIN_CAP if uri.startswith(f"{scheme}://trash/") else CAP,
         "owned": True,
         "metadata": attrs,
     }
@@ -224,10 +234,12 @@ def listing(db, params):
     rows.sort(key=lambda r: not r["IsFolder"])
     page = max(0, int(params.get("page", 0)))
     limit = min(1000, max(1, int(params.get("page_size") or 100)))
-    parent = describe(db, folder)
+    scheme = client_scheme(uri)
+    parent = describe(db, folder, scheme=scheme)
     return {
         "files": [
-            describe(db, r["Id"]) for r in rows[page * limit : (page + 1) * limit]
+            describe(db, r["Id"], scheme=scheme)
+            for r in rows[page * limit : (page + 1) * limit]
         ],
         "parent": parent,
         "storage_policy": POLICY,
@@ -319,7 +331,11 @@ def change(gw, op, body):
     db = gw.db
     if op == "POST file/rename":
         row = node(db, resolve(db, body["uri"]))
-        return describe(db, move(db, row, row["ParentId"], body["new_name"])["Id"])
+        return describe(
+            db,
+            move(db, row, row["ParentId"], body["new_name"])["Id"],
+            scheme=client_scheme(body["uri"]),
+        )
     if op == "DELETE file/trash":
         for (item,) in db.execute("SELECT item FROM td_trash").fetchall():
             erase(gw, item)
@@ -332,11 +348,10 @@ def change(gw, op, body):
             gw.abort(result[0], body["id"])
         return
     if op in ("PUT file/pin", "DELETE file/pin"):
-        pins = [
-            p for p in json.loads(meta(db, "pins", "[]")) if p["uri"] != body["uri"]
-        ]
+        uri = canonical_uri(body["uri"])
+        pins = [p for p in json.loads(meta(db, "pins", "[]")) if p["uri"] != uri]
         if op.startswith("PUT"):
-            pins.append({"uri": body["uri"], "name": body.get("name")})
+            pins.append({"uri": uri, "name": body.get("name")})
         set_meta(db, "pins", json.dumps(pins))
         return
     for uri in body["uris"]:

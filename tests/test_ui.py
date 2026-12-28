@@ -1,3 +1,5 @@
+import hashlib
+import json
 import secrets
 import tarfile
 import zipfile
@@ -6,10 +8,10 @@ from contextlib import closing
 import pytest
 from aiohttp import ClientSession
 
-from drive.catalog import create, node, open_db
-from drive.cloudreve import WEB, credentials, running, setup
+from drive.catalog import create, meta, node, open_db, set_meta
 from drive.files import change, listing, resolve
 from drive.gateway import Gateway
+from drive.tgvault import WEB, credentials, running, setup
 
 
 def test_only_frontend_is_distributed():
@@ -24,8 +26,65 @@ def test_only_frontend_is_distributed():
         assert any(p.endswith("/src/App.tsx") for p in sources)
         for path in [*ui.namelist(), *sources]:
             assert not path.endswith(
-                (".db", ".session", ".key", ".exe", ".go", "/cloudreve", "/go.mod")
+                (".db", ".session", ".key", ".exe", ".go", "/go.mod")
             )
+
+
+def test_original_distribution():
+    # Pin both the official static export and the source of the matching UI.
+    assert hashlib.sha256(WEB.read_bytes()).hexdigest() == (
+        "94e7948f7ec1687cec1b5fcae2445c863ae433993b8044e434a97768f9658212"
+    )
+    assert hashlib.sha256(WEB.with_name("source.tar.gz").read_bytes()).hexdigest() == (
+        "032aad5b8cc17966a4d8c588f5b677f2680d0796c81b8107660bfbff2e01aa3f"
+    )
+    with zipfile.ZipFile(WEB) as ui:
+        assert json.loads(ui.read("version.json")) == {
+            "name": "cloudreve-frontend",
+            "version": "4.20.0",
+        }
+
+
+def test_bookmarks_survive_upgrade(tmp_path):
+    pins = [
+        {"name": "Música", "uri": "tgvault://my/M%C3%BAsica?category=audio"},
+        {"name": "Papelera", "uri": "telegramdrive://trash/"},
+        {"name": "Web", "uri": "https://my/example"},
+        {"name": "Local", "uri": "cloudreve://my/Local"},
+    ]
+    with closing(open_db(tmp_path)) as db, db:
+        set_meta(db, "pins", json.dumps(pins))
+    pins[0]["uri"] = "cloudreve://my/M%C3%BAsica?category=audio"
+    pins[1]["uri"] = "cloudreve://trash/"
+    for _ in range(2):
+        with closing(open_db(tmp_path)) as db:
+            assert json.loads(meta(db, "pins")) == pins
+
+
+@pytest.mark.parametrize("scheme", ["tgvault", "telegramdrive", "cloudreve"])
+@pytest.mark.asyncio
+async def test_cached_explorer_tree_and_trash(tmp_path, scheme):
+    await setup(tmp_path, "test@example.org", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    with closing(open_db(root)) as db:
+        gw = Gateway(root, db, None)
+        uri = f"{scheme}://my/"
+        create(db, "0", "Prueba")
+        files = listing(db, {"uri": uri})
+        assert files["parent"]["path"] == uri
+        assert all(f["path"].startswith(uri) for f in files["files"])
+        change(gw, "PUT file/pin", {"uri": uri + "Prueba"})
+        assert json.loads(meta(db, "pins"))[0]["uri"] == "cloudreve://my/Prueba"
+        renamed = change(
+            gw, "POST file/rename", {"uri": uri + "Prueba", "new_name": "Nueva"}
+        )
+        assert renamed["path"] == uri + "Nueva"
+        change(gw, "DELETE file", {"uris": [renamed["path"]]})
+        trash = f"{scheme}://trash/"
+        removed = listing(db, {"uri": trash})
+        assert removed["parent"]["path"] == trash
+        assert removed["files"][0]["path"] == trash + "Nueva"
+        assert removed["files"][0]["metadata"]["sys:restore_uri"] == uri + "Nueva"
 
 
 @pytest.mark.asyncio

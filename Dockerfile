@@ -5,6 +5,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10001 drive \
     && mkdir -p /state && chown drive:drive /state
 COPY drive/ ./drive/
+COPY Design/ ./Design/
 COPY vendor/cloudreve-ui/ ./vendor/cloudreve-ui/
 USER drive
 ENV TD_HOME=/state TD_LISTEN=0.0.0.0:5212 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

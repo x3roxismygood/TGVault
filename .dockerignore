@@ -6,7 +6,14 @@
 !vendor/cloudreve-ui/LICENSE
 !vendor/cloudreve-ui/source.tar.gz
 !vendor/cloudreve-ui/README.md
+!Design
+!Design/horizontal-transparente-para-fondo-claro.svg
+!Design/horizontal-transparente-para-fondo-oscuro.svg
+!Design/favicon.ico
+!Design/icono-app-192.png
+!Design/icono-app-512.png
 !requirements.txt
 !drive
 !drive/*.py
+!drive/sidebar.html
 drive/__pycache__

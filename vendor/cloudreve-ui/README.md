@@ -4,7 +4,9 @@ Esta carpeta contiene únicamente la distribución de la interfaz, el código fu
 
 - [web.zip](web.zip) contiene los recursos estáticos sin modificar obtenidos con el comando oficial `cloudreve eject` de la [versión 4.20.0](https://github.com/cloudreve/cloudreve/releases/tag/4.20.0). Se comprimió el contenido de `data/statics/` desde la raíz, sin incluir el servidor ni su configuración.
 - [source.tar.gz](source.tar.gz) contiene el [código fuente de la interfaz](https://github.com/cloudreve/frontend/tree/092c1f54dfbead46213fc7d389283d8528779fc9), correspondiente al submódulo `assets` de esa versión. Incluye los archivos de compilación y dependencias declaradas.
-- TelegramDrive lee los recursos desde el ZIP. Al servir el HTML sustituye las variables de título, descripción e iconos. La API y la gestión de cuentas y almacenamiento se implementan en Python.
+- TGVault lee los recursos desde el ZIP. Al servir el HTML sustituye las variables de título, descripción e iconos. Los puntos de extensión `siteScript` y `sidebar_bottom` permiten adaptar la navegación, el indicador de espacio y el botón «Nuevo» desde [sidebar.html](../../drive/sidebar.html) sin modificar el ZIP. La API y la gestión de cuentas y almacenamiento se implementan en Python.
+
+Al servir `sw.js`, TGVault actualiza únicamente la revisión de `index.html` en la lista de caché de Workbox para que el navegador detecte los cambios en la página.
 
 Para reconstruir la interfaz, descomprime el código fuente y ejecuta estos comandos desde su carpeta con Node.js y Yarn Classic. El resultado estará en `build/`.
 

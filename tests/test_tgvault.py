@@ -1,6 +1,8 @@
+import hashlib
 import os
 import re
 import secrets
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -8,8 +10,8 @@ import pytest
 from aiohttp import ClientSession
 
 from drive.catalog import BLOCK, open_db, sync
-from drive.cloudreve import running, setup
 from drive.telegram import upload_one
+from drive.tgvault import WEB, running, setup
 
 
 class MemoryRemote:
@@ -44,14 +46,43 @@ async def test_bundled_ui(tmp_path, monkeypatch):
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
                 html = await res.text()
-                assert res.status == 200 and "TelegramDrive" in html
+                assert res.status == 200 and "<title>TGVault</title>" in html
+                assert "TGVault es un proyecto independiente" in html
+                assert 'customElements.define("tgvault-sidebar"' in html
+                assert " / ∞" in html
                 resources = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
                 assert any(x.endswith(".js") for x in resources)
-                for path in resources:
-                    async with client.get(site + path) as resource:
+                with zipfile.ZipFile(WEB) as original:
+                    async with client.get(site + "/sw.js") as worker:
+                        revision = hashlib.sha256(html.encode()).hexdigest()
+                        script = await worker.text()
+                        assert f'url:"index.html",revision:"{revision}"' in script
                         assert (
-                            resource.status == 200 and len(await resource.read()) > 100
+                            re.sub(
+                                r'url:"index.html",revision:"[a-f0-9]+"',
+                                f'url:"index.html",revision:"{revision}"',
+                                original.read("sw.js").decode(),
+                            )
+                            == script
                         )
+                    for path in [
+                        *resources,
+                        "/version.json",
+                        "/locales/es-ES/application.json",
+                    ]:
+                        async with client.get(site + path) as resource:
+                            assert resource.status == 200
+                            assert await resource.read() == original.read(path[1:])
+            async with client.get(site + "/api/ui/refresh") as res:
+                assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
+                recovery = await res.text()
+                assert "registration.unregister()" in recovery
+                assert "localStorage" not in recovery
+            async with client.get(site + "/manifest.json") as res:
+                manifest = await res.json()
+                assert manifest["short_name"] == manifest["name"] == "TGVault"
+                assert manifest["theme_color"] == "#171A1F"
+                assert "API de Telegram" in manifest["description"]
             async with client.get(site + "/api/v4/file") as res:
                 assert (await res.json())["code"] == 401
 
@@ -64,6 +95,21 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                     return data.get("data")
 
             creds = {"email": email, "password": password}
+            config = await api("GET", "site/config/basic")
+            assert config["title"] == "TGVault"
+            assert "<tgvault-sidebar " in config["custom_html"]["sidebar_bottom"]
+            for key, tone in (("logo", "claro"), ("logo_light", "oscuro")):
+                design = (
+                    WEB.parents[2]
+                    / "Design"
+                    / f"horizontal-transparente-para-fondo-{tone}.svg"
+                )
+                async with client.get(site + config[key]) as logo:
+                    svg = await logo.read()
+                    assert b'viewBox="32 66 308 116"' in svg
+                    assert (
+                        svg.partition(b">")[2] == design.read_bytes().partition(b">")[2]
+                    )
             auth = await api("POST", "session/token", json=creds)
             client.headers["Authorization"] = "Bearer " + auth["token"]["access_token"]
             async with client.post(
@@ -72,6 +118,7 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                 assert (await res.json())["code"] != 0
             await api("GET", "file", params={"uri": "cloudreve://my/"})
             for size in (117, BLOCK + 31):
+                usage = (await api("GET", "user/capacity"))["used"]
                 uri = "cloudreve://my/integration-" + str(size) + ".bin"
                 body = os.urandom(size)
                 upload = await api(
@@ -85,6 +132,7 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                         data=body[offset : offset + BLOCK],
                     )
                 sync(db)
+                assert (await api("GET", "user/capacity"))["used"] == usage + size
                 assert (
                     db.execute(
                         "SELECT Size FROM FSitems WHERE Name=?", (uri.split("/")[-1],)

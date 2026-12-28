@@ -1,0 +1,46 @@
+<style>
+  /* Cloudreve 4.20.0 groups My shares and Tasks immediately after the tree.
+     No Connect, remote downloads or custom pages are enabled for this account. */
+  .MuiStack-root:has(tgvault-sidebar) > .MuiBox-root:has([role="tree"]) + .MuiBox-root,
+  .MuiStack-root:has(tgvault-sidebar) [role="treeitem"][id$="-cloudreve://shared_with_me"],
+  .MuiStack-root:has(tgvault-sidebar) .MuiLinearProgress-bar,
+  .MuiStack-root > .MuiBox-root:has(> div > tgvault-sidebar) {
+    display: none;
+  }
+
+  /* The client updates theme-color on manual theme changes too. Match the
+     Add icon so Empty trash, which shares this slot, keeps its own style. */
+  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header
+  :is(.MuiButton-containedPrimary, .MuiIconButton-root):has(path[d^="M11.883 3.007 12 3"]) {
+    background-color: #54B6EB;
+    color: #171A1F;
+  }
+  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header
+  :is(.MuiButton-containedPrimary, .MuiIconButton-root):has(path[d^="M11.883 3.007 12 3"]):hover {
+    background-color: #37A9E7;
+  }
+</style>
+<script>
+  // Cloudreve mounts sidebar_bottom in both the drawer and the mobile popover.
+  customElements.define("tgvault-sidebar", class extends HTMLElement {
+    connectedCallback() {
+      const panel = this.closest(".MuiStack-root");
+      if (!panel) return;
+      const update = () => {
+        const bar = panel.querySelector(":scope > .MuiBox-root > .MuiLinearProgress-root");
+        if (!bar) return;
+        bar.setAttribute("aria-hidden", "true");
+        const label = bar.nextElementSibling?.firstChild;
+        if (label?.nodeType !== Node.TEXT_NODE) return;
+        const text = label.data.replace(/ \/ .+$/, " / ∞");
+        if (label.data !== text) label.data = text;
+      };
+      this.observer = new MutationObserver(update);
+      this.observer.observe(panel, {childList: true, subtree: true, characterData: true});
+      update();
+    }
+    disconnectedCallback() {
+      this.observer?.disconnect();
+    }
+  });
+</script>

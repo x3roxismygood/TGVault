@@ -4,16 +4,18 @@ import getpass
 import os
 import signal
 import sqlite3
+import sys
 import time
 from contextlib import closing, suppress
 from pathlib import Path
 
 import portalocker
+from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
 from .catalog import DB_NAME, meta, open_db, sync
-from .cloudreve import credentials, running, setup
 from .telegram import AUTH_ERRORS, WAITS, connect, worker
+from .tgvault import credentials, running, setup
 
 
 def status(root):
@@ -43,7 +45,7 @@ async def serve(root, db, remote):
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     async with running(root, db, remote) as (url, gw):
         print(
-            f"TelegramDrive activo en {url}. Usa status para comprobar los envíos",
+            f"TGVault activo en {url}. Usa status para comprobar los envíos",
             flush=True,
         )
         task = asyncio.create_task(worker(gw))
@@ -67,9 +69,41 @@ async def serve(root, db, remote):
                 await task
 
 
+async def existing_server(root):
+    """Only recognize a local server that matches this installation."""
+    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
+    if host not in ("127.0.0.1", "localhost", "0.0.0.0") or not port.isdecimal():
+        return None
+    address = f"http://127.0.0.1:{port}"
+    try:
+        async with ClientSession(timeout=ClientTimeout(total=2)) as client:
+            async with client.get(
+                address + "/api/v4/site/config/basic", allow_redirects=False
+            ) as response:
+                if response.status != 200:
+                    return None
+                data = (await response.json())["data"]
+            async with client.get(
+                address + "/version.json", allow_redirects=False
+            ) as response:
+                frontend = await response.json() if response.status == 200 else {}
+        path = (root / DB_NAME).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(path, uri=True, timeout=1)) as db:
+            instance = meta(db, "instance")
+            if instance and data["instance_id"] == instance:
+                current = data["title"] == "TGVault" and frontend == {
+                    "name": "cloudreve-frontend",
+                    "version": "4.20.0",
+                }
+                return meta(db, "site") or address, current
+    except (ClientError, TimeoutError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    return None
+
+
 async def main():
     parser = argparse.ArgumentParser(
-        description="Cloudreve con almacenamiento en Telegram"
+        description="TGVault · Proyecto independiente que usa la API de Telegram"
     )
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
@@ -82,6 +116,7 @@ async def main():
     sub.add_parser("logout")
     sub.add_parser("status")
     sub.add_parser("serve")
+    sub.add_parser("start", help="Vincular si hace falta y arrancar el servidor")
     sub.add_parser("purge").add_argument(
         "--confirm", action="store_true", required=True
     )
@@ -94,9 +129,33 @@ async def main():
     if args.action == "status":
         status(root)
         return
-    with portalocker.Lock(home / "drive.lock", timeout=0):
+    lock = portalocker.Lock(home / "drive.lock", timeout=0)
+    try:
+        lock.acquire()
+    except portalocker.exceptions.AlreadyLocked:
+        if args.action != "start":
+            raise
+        server = await existing_server(root)
+        if not server:
+            raise ValueError(
+                "Otra operación usa esta instalación. Espera a que termine el inicio "
+                "de sesión o el arranque y vuelve a intentarlo. No borres drive.lock."
+            ) from None
+        url, current = server
+        if current:
+            print(f"TGVault ya está activo. Abre {url}")
+        else:
+            print(f"Hay una versión anterior activa en {url}.")
+            print(
+                "Espera a que terminen las transferencias, pulsa Ctrl+C en la "
+                "consola anterior y vuelve a abrir TGVault.cmd."
+            )
+        if sys.stdin.isatty():
+            input("Pulsa Intro para cerrar esta ventana. El servidor seguirá activo.")
+        return
+    try:
         if args.action in ("init", "web-setup"):
-            email = input("Correo del administrador de TelegramDrive > ").strip()
+            email = input("Correo del administrador de TGVault > ").strip()
             password = getpass.getpass("Nueva contraseña web (mínimo 12 caracteres) > ")
             if password != getpass.getpass("Repite la contraseña > "):
                 raise ValueError("Las contraseñas no coinciden")
@@ -113,15 +172,16 @@ async def main():
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
                 raise ValueError("Instancia incompleta. Revisa la copia de seguridad")
-            async with connect(
-                root, db, args.action, getattr(args, "qr", False)
-            ) as remote:
-                if args.action == "serve":
+            action = "login" if args.action == "start" else args.action
+            async with connect(root, db, action, getattr(args, "qr", False)) as remote:
+                if args.action in ("serve", "start"):
                     await serve(root, db, remote)
                 elif args.action == "purge":
                     await remote.purge()
                 else:
                     print("Sesión vinculada" if remote else "Sesión cerrada")
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

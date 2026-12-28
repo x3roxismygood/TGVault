@@ -102,7 +102,7 @@ async def connect(root, db, action, qr=False):
     client = TelegramClient(
         str(root / "telegram"),
         **credentials,
-        device_model="TelegramDrive",
+        device_model="TGVault",
         flood_sleep_threshold=0,
         request_retries=2,
         raise_last_call_error=True,

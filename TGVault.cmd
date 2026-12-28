@@ -26,9 +26,8 @@ if not exist "state\instance" (
   )
   if errorlevel 1 goto failed
 )
-"%PY%" -m drive login
-if errorlevel 1 goto failed
-"%PY%" -m drive serve
+title TGVault - Servidor
+"%PY%" -m drive start
 if errorlevel 1 goto failed
 exit /b 0
 :failed

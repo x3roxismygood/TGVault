@@ -1,5 +1,6 @@
 """Metadata in the local T-Drive index."""
 
+import json
 import mimetypes
 import re
 import sqlite3
@@ -52,7 +53,29 @@ def open_db(root):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.executescript(SCHEMA)
+    migrate_pins(db)
     return db
+
+
+def canonical_uri(uri):
+    return re.sub(
+        r"^(?:tgvault|telegramdrive)://(?=(?:my|trash)(?:[/?#]|$))", "cloudreve://", uri
+    )
+
+
+def migrate_pins(db):
+    """Keep local bookmarks across changes to the explorer's URI scheme."""
+    pins = json.loads(meta(db, "pins", "[]"))
+    changed = False
+    for pin in pins:
+        uri = pin.get("uri", "")
+        normalized = canonical_uri(uri)
+        if normalized != uri:
+            pin["uri"] = normalized
+            changed = True
+    if changed:
+        with db:
+            set_meta(db, "pins", json.dumps(pins))
 
 
 def meta(db, name, default=None):
@@ -75,7 +98,7 @@ def copy_index(source: Path, root: Path):
             "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td_%'"
         ).fetchone()[0]:
             raise ValueError(
-                "Para restaurar TelegramDrive se necesita el directorio completo"
+                "Para restaurar TGVault se necesita el directorio completo"
             )
         src.execute(
             "SELECT Id, ParentId, Name, MessageId, IsFolder FROM FSitems LIMIT 0"
@@ -125,7 +148,7 @@ def mapped(db):
     for item, parent, name in [
         ("-1", "-2", "Search"),
         ("0", "-1", "Home"),
-        ("1", "-1", "New documents"),
+        ("1", "-1", "Documentos nuevos"),
     ]:
         db.execute(
             """INSERT OR IGNORE INTO FSitems

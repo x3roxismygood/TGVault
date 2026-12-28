@@ -1,4 +1,4 @@
-"""Serve the bundled Cloudreve frontend directly from TelegramDrive."""
+"""Serve Cloudreve's original frontend and implement its API for TGVault."""
 
 import asyncio
 import hashlib
@@ -20,6 +20,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
+from .browser import LINK_UPGRADE, refresh_ui
 from .catalog import (
     BLOCK,
     child,
@@ -36,6 +37,7 @@ from .files import (
     ICONS,
     VIEWERS,
     change,
+    client_scheme,
     create_session,
     describe,
     flags,
@@ -46,7 +48,40 @@ from .files import (
 )
 from .gateway import Gateway, sha
 
+DESCRIPTION = "TGVault es un proyecto independiente. Usa la API de Telegram para guardar tus archivos."
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
+DESIGN = WEB.parents[2] / "Design"
+SIDEBAR = Path(__file__).with_name("sidebar.html").read_text(encoding="utf-8")
+BRAND = {
+    "brand/light.svg": "horizontal-transparente-para-fondo-claro.svg",
+    "brand/dark.svg": "horizontal-transparente-para-fondo-oscuro.svg",
+    "brand/favicon.ico": "favicon.ico",
+    "brand/192.png": "icono-app-192.png",
+    "brand/512.png": "icono-app-512.png",
+}
+
+
+def theme(dark):
+    """Cloudreve site theme options. Leave layout and controls to the client."""
+    background = "#171A1F" if dark else "#FFFFFF"
+    return {
+        "typography": {"fontFamily": "Helvetica, Arial, sans-serif"},
+        "palette": {
+            "primary": {"main": "#199DE3", "contrastText": "#171A1F"},
+            "background": {"default": background, "paper": background},
+            "grey": {"100": "#F4F5F7", "900": "#20242B"},
+            "text": {
+                "primary": "#FFFFFF" if dark else "#171A1F",
+                "secondary": "#A7AEBA" if dark else "#5C6370",
+            },
+            "divider": "#323842" if dark else "#DDE0E5",
+            "error": {"main": "#FF7B72" if dark else "#C62828"},
+            "success": {"main": "#57C98A" if dark else "#1B7F4B"},
+        },
+    }
+
+
+THEMES = json.dumps({"tgvault": {"light": theme(False), "dark": theme(True)}})
 
 
 def derive(password, salt):
@@ -129,6 +164,24 @@ class UI:
         self.failures = deque()
         self.links = {}
         self.site = meta(self.db, "site")
+        self.index = assets.read("index.html")
+        for key, value in {
+            "siteName": "TGVault",
+            "siteDes": DESCRIPTION,
+            "siteScript": LINK_UPGRADE + SIDEBAR,
+            "pwa_small_icon": "/brand/favicon.ico",
+            "pwa_medium_icon": "/brand/192.png",
+        }.items():
+            self.index = self.index.replace(("{" + key + "}").encode(), value.encode())
+        # Workbox must cache the rendered page, not reuse the original ZIP's
+        # revision across changes to siteScript. Keep every other entry intact.
+        revision = hashlib.sha256(self.index).hexdigest().encode()
+        self.worker = re.sub(
+            rb'url:"index.html",revision:"[a-f0-9]+"',
+            b'url:"index.html",revision:"' + revision + b'"',
+            assets.read("sw.js"),
+            count=1,
+        )
         if not meta(self.db, "password"):
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
 
@@ -181,10 +234,16 @@ class UI:
                 return reply("4.20.0")
             if op.startswith("GET site/config/"):
                 cfg = {
-                    "title": "TelegramDrive",
+                    "title": "TGVault",
                     "instance_id": meta(self.db, "instance"),
-                    "logo": "/static/img/logo.svg",
-                    "logo_light": "/static/img/logo_light.svg",
+                    "logo": "/brand/light.svg",
+                    "logo_light": "/brand/dark.svg",
+                    "themes": THEMES,
+                    "default_theme": "tgvault",
+                    "custom_html": {
+                        "headless_footer": "<small>Proyecto independiente · Usa la API de Telegram</small>",
+                        "sidebar_bottom": "<tgvault-sidebar hidden></tgvault-sidebar>",
+                    },
                     "register_enabled": False,
                     "max_batch_size": 1000,
                 }
@@ -269,6 +328,7 @@ class UI:
             used = db.execute(
                 "SELECT coalesce(sum(size),0) FROM td_objects"
             ).fetchone()[0]
+            # Cloudreve expects a numeric denominator. It is not a quota.
             return {"total": 2**60, "used": used}
         if op == "GET user/setting":
             return {
@@ -281,7 +341,10 @@ class UI:
             return listing(db, req.query)
         if op == "GET file/info":
             return describe(
-                db, req.query.get("id") or resolve(db, req.query["uri"]), True
+                db,
+                req.query.get("id") or resolve(db, req.query["uri"]),
+                True,
+                scheme=client_scheme(req.query.get("uri", "")),
             )
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
@@ -297,20 +360,23 @@ class UI:
                     and req.query["previous"] != describe(db, item)["primary_entity"]
                 ):
                     raise ValueError("El archivo ha cambiado")
-                return await self.replace(item, body, row["source"])
+                return await self.replace(
+                    item, body, row["source"], client_scheme(req.query["uri"])
+                )
         data = await req.json() if req.can_read_body else {}
         if op == "PUT file/upload":
             return create_session(db, data)
         if op == "POST file/create":
+            scheme = client_scheme(data["uri"])
             parent, name = resolve(db, data["uri"], parent=True)
             if child(db, parent, name):
                 raise ValueError("Nombre duplicado")
             if data["type"] == "folder":
                 with db:
-                    return describe(db, create(db, parent, name)["Id"])
+                    return describe(db, create(db, parent, name)["Id"], scheme=scheme)
             uid = create_session(db, {"uri": data["uri"], "size": 0})["session_id"]
             await upload(self.gw, uid, 0, b"")
-            return describe(db, resolve(db, data["uri"]))
+            return describe(db, resolve(db, data["uri"]), scheme=scheme)
         if op == "POST file/url":
             now = int(time.time())
             self.links = {k: v for k, v in self.links.items() if v[0] > now}
@@ -353,9 +419,9 @@ class UI:
         ):
             with db:
                 return change(self.gw, op, data)
-        raise ValueError("Función no disponible en TelegramDrive")
+        raise ValueError("Función no disponible en TGVault")
 
-    async def replace(self, item, body, previous):
+    async def replace(self, item, body, previous, scheme):
         db = self.db
         key = "data/" + uuid.uuid4().hex
         await self.gw.put(key, None, 1, body)
@@ -374,7 +440,7 @@ class UI:
                     "SELECT 1 FROM td_map WHERE source=?", (previous,)
                 ).fetchone():
                     self.gw.retire(previous)
-                return describe(db, item)
+                return describe(db, item, scheme=scheme)
         raise ValueError("El archivo ha cambiado")
 
     async def download(self, req):
@@ -415,30 +481,50 @@ class UI:
 
     async def static(self, req):
         name = req.match_info["name"]
+        if name in BRAND:
+            path = DESIGN / BRAND[name]
+            headers = {"Cache-Control": "no-cache"}
+            if name.endswith(".svg"):
+                # Fit the supplied wordmark into the native 35px logo slot.
+                svg = path.read_bytes().replace(
+                    b'viewBox="0 0 372 240" width="2232" height="1440"',
+                    b'viewBox="32 66 308 116" width="308" height="116"',
+                    1,
+                )
+                return web.Response(
+                    body=svg, content_type="image/svg+xml", headers=headers
+                )
+            return web.FileResponse(path, headers=headers)
         if name == "manifest.json":
             return web.json_response(
                 {
-                    "name": "TelegramDrive",
-                    "short_name": "TelegramDrive",
+                    "name": "TGVault",
+                    "short_name": "TGVault",
+                    "description": DESCRIPTION,
+                    "background_color": "#171A1F",
+                    "theme_color": "#171A1F",
                     "start_url": "/",
                     "display": "standalone",
-                    "icons": [],
+                    "icons": [
+                        {
+                            "src": f"/brand/{size}.png",
+                            "sizes": f"{size}x{size}",
+                            "type": "image/png",
+                        }
+                        for size in (192, 512)
+                    ],
                 }
             )
         if name not in self.assets.NameToInfo:
-            if name.startswith(("assets/", "static/", "locales/", "api/")):
+            if name.startswith(("assets/", "static/", "locales/", "api/", "brand/")):
                 raise web.HTTPNotFound()
             name = "index.html"
-        content = self.assets.read(name)
         if name == "index.html":
-            for k, v in {
-                "siteName": "TelegramDrive",
-                "siteDes": "Archivos privados",
-                "siteScript": "",
-                "pwa_small_icon": "/static/img/favicon.ico",
-                "pwa_medium_icon": "/static/img/logo192.png",
-            }.items():
-                content = content.replace(("{" + k + "}").encode(), v.encode())
+            content = self.index
+        elif name == "sw.js":
+            content = self.worker
+        else:
+            content = self.assets.read(name)
         mime = (
             "text/javascript"
             if name.endswith((".js", ".mjs"))
@@ -463,6 +549,7 @@ async def running(root, db, remote):
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(client_max_size=BLOCK + 1)
+        app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
         app.router.add_get("/{name:.*}", ui.static)
