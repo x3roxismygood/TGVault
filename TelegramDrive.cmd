@@ -3,7 +3,6 @@ setlocal
 cd /d "%~dp0"
 set "PYTHONUTF8=1"
 set "PY=.venv\Scripts\python.exe"
-set "CLOUDREVE_BIN=%CD%\.venv\cloudreve.exe"
 set "TD_HOME=%CD%\state"
 if not exist "%PY%" (
   python -m venv .venv
@@ -13,10 +12,6 @@ if not exist ".venv\td-installed" (
   "%PY%" -m pip install -r requirements.txt
   if errorlevel 1 goto failed
   type nul > ".venv\td-installed"
-)
-if not exist "%CLOUDREVE_BIN%" (
-  "%PY%" install_cloudreve.py .venv
-  if errorlevel 1 goto failed
 )
 if not "%~1"=="" (
   "%PY%" -m drive %*

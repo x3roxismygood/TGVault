@@ -9,8 +9,8 @@ from aiohttp import web
 from cryptography.exceptions import InvalidTag
 from telethon import errors
 
-from drive.catalog import SCHEMA, configure, meta, sync
-from drive.gateway import Gateway, authorized, byte_range
+from drive.catalog import SCHEMA, configure, meta, move, node
+from drive.gateway import Gateway, byte_range
 from drive.telegram import Telegram, authenticate, bind, upload_one
 
 
@@ -19,21 +19,7 @@ def db(tmp_path):
     con = sqlite3.connect(tmp_path / "td.db")
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
-    con.executescript("""
-        ATTACH ':memory:' AS cr;
-        CREATE TABLE cr.storage_policies(id,name,type,server,bucket_name,is_private,access_key,secret_key,
-           dir_name_rule,file_name_rule,max_size,settings);
-        INSERT INTO cr.storage_policies(id,secret_key) VALUES(1,'local');
-        CREATE TABLE cr.groups(id,max_storage);
-        CREATE TABLE cr.users(id,storage);
-        CREATE TABLE cr.settings(created_at,updated_at,name UNIQUE,value);
-        CREATE TABLE cr.entities(id INTEGER PRIMARY KEY,created_at,updated_at,type,source,size,
-            storage_policy_entities,created_by,upload_session_id);
-        CREATE TABLE cr.files(id INTEGER PRIMARY KEY,created_at,updated_at,type,name,size,
-            file_children,owner_id,primary_entity);
-        INSERT INTO cr.files(id,type,name,owner_id) VALUES(1,1,'',1);
-        CREATE TABLE cr.file_entities(file_id,entity_id);
-    """)
+    con.execute("PRAGMA foreign_keys=ON")
     (tmp_path / "master.key").write_bytes(os.urandom(32))
     yield con
     con.close()
@@ -48,11 +34,10 @@ def test_import_and_sync(db):
         )
     db.commit()
     configure(db, "http://localhost")
-    sync(db)
     assert (
-        db.execute("SELECT count(DISTINCT name) FROM cr.files WHERE type=0").fetchone()[
-            0
-        ]
+        db.execute(
+            "SELECT count(DISTINCT display_name) FROM td_map WHERE source IS NOT NULL"
+        ).fetchone()[0]
         == 2
     )
     assert (
@@ -62,8 +47,7 @@ def test_import_and_sync(db):
     assert [
         r[0] for r in db.execute("SELECT message FROM td_parts ORDER BY message")
     ] == [3, 4]
-    db.execute("UPDATE cr.files SET name='renamed.txt' WHERE name='file.txt'")
-    sync(db)
+    move(db, node(db, "3"), "0", "renamed.txt")
     assert (
         db.execute("SELECT Note FROM FSitems WHERE Name='renamed.txt'").fetchone()[0]
         == "preserve"
@@ -76,7 +60,7 @@ def test_invalid_tree_rolls_back(db):
     with pytest.raises(ValueError):
         configure(db, "http://localhost")
     assert not meta(db, "initialized")
-    assert db.execute("SELECT count(*) FROM cr.files").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM td_map").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize(
@@ -101,26 +85,19 @@ def test_invalid_ranges(header):
         byte_range(header, 10)
 
 
-def test_no_unsigned_request():
-    assert not authorized(SimpleNamespace(query={}, headers={}), "key")
-
-
 @pytest.mark.asyncio
 async def test_multipart_restart_and_corruption(db, tmp_path):
     remote = AsyncMock()
     gw = Gateway(tmp_path, db, remote)
     key = "data/obj"
     db.execute("INSERT INTO td_uploads VALUES('id',?,unixepoch())", (key,))
-    b = await gw.put(key, "id", 2, b"world")
-    a = await gw.put(key, "id", 1, b"hello")
+    await gw.put(key, "id", 2, b"world")
+    await gw.put(key, "id", 1, b"hello")
     assert not db.execute("SELECT * FROM td_objects").fetchone()
-    with pytest.raises(web.HTTPBadRequest):
-        gw.complete(key, "id", b"<bad/>")
-    parts = "".join(
-        f"<Part><PartNumber>{i}</PartNumber><ETag>{p.headers['ETag']}</ETag></Part>"
-        for i, p in enumerate((a, b), 1)
-    )
-    gw.complete(key, "id", f"<Parts>{parts}</Parts>".encode())
+    with pytest.raises(ValueError):
+        gw.complete(key, "id", 11)
+    with db:
+        gw.complete(key, "id", 10)
     assert b"".join([x async for x in gw.chunks(key, 3, 7)]) == b"lowo"
     stored = {}
 

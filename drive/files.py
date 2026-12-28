@@ -1,0 +1,386 @@
+"""Translate the file explorer's URI and JSON formats to local SQLite operations."""
+
+import base64
+import json
+import mimetypes
+import time
+import uuid
+from datetime import UTC, datetime
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+from .catalog import (
+    BLOCK,
+    NODES,
+    ROOT,
+    TRASH,
+    check_name,
+    child,
+    create,
+    meta,
+    move,
+    node,
+    set_meta,
+    unique,
+)
+
+
+def flags(*bits):
+    return base64.b64encode(sum(1 << b for b in bits).to_bytes(4, "little")).decode()
+
+
+CAP = flags(0, 1, 6, 7, 8, 9, 14, 16, 19, 23)
+BIN_CAP = flags(7, 9, 14, 17, 19, 23)
+POLICY = {
+    "id": "telegram",
+    "type": "local",
+    "name": "Telegram",
+    "max_size": BLOCK * 10000,
+    "chunk_concurrency": 1,
+}
+EXTS = {
+    "image": "jpg jpeg png gif bmp webp avif",
+    "pdf": "pdf",
+    "video": "mp4 webm mov m4v",
+    "music": "mp3 ogg m4a wav flac",
+    "monaco": "txt json js css py log xml yaml yml md",
+}
+ICONS = {"music": "audio", "monaco": "text"}
+VIEWERS = [
+    {
+        "type": "builtin",
+        "id": k,
+        "display_name": k.title(),
+        "exts": v.split(),
+        "icon": "",
+    }
+    for k, v in EXTS.items()
+]
+
+
+def timestamp(value):
+    return datetime.fromtimestamp(value or 0, UTC).isoformat()
+
+
+def parts(uri):
+    u = urlsplit(uri)
+    if u.scheme != "cloudreve" or u.hostname not in ("my", "trash"):
+        raise ValueError("Ruta no disponible")
+    path = [unquote(p) for p in u.path.split("/") if p]
+    for name in path:
+        check_name(name)
+    return (ROOT if u.hostname == "my" else TRASH), path
+
+
+def resolve(db, uri, *, parent=False, create_dirs=False):
+    item, names = parts(uri)
+    if parent and (not names or item != ROOT):
+        raise ValueError("Ruta de destino no válida")
+    for name in names[:-1] if parent else names:
+        entry = child(db, item, name)
+        if not entry and create_dirs:
+            entry = create(db, item, name)
+        if not entry:
+            raise ValueError("No se encuentra la ruta")
+        item = entry["Id"]
+    if parent:
+        if not node(db, item)["IsFolder"]:
+            raise ValueError("Destino incorrecto")
+        return item, names[-1]
+    return item
+
+
+def uri_for(db, item):
+    names = []
+    while item not in (ROOT, TRASH):
+        row = node(db, item)
+        names.append(quote(row["label"], safe=""))
+        item = row["ParentId"]
+    return ("cloudreve://my/" if item == ROOT else "cloudreve://trash/") + "/".join(
+        reversed(names)
+    )
+
+
+def describe(db, item, extended=False):
+    if item == TRASH:
+        return {
+            "id": TRASH,
+            "type": 1,
+            "name": "",
+            "capability": BIN_CAP,
+            "size": 0,
+            "path": "cloudreve://trash/",
+            "created_at": timestamp(0),
+            "updated_at": timestamp(0),
+        }
+    row = node(db, item)
+    uri = uri_for(db, item)
+    attrs = json.loads(row["attrs"] or "{}")
+    if row["old_name"]:
+        try:
+            base = uri_for(db, row["old_parent"])
+        except ValueError:
+            base = "cloudreve://my/"
+        attrs["sys:restore_uri"] = (
+            base.rstrip("/") + "/" + quote(row["old_name"], safe="")
+        )
+    result = {
+        "id": item,
+        "name": row["label"],
+        "type": int(row["IsFolder"]),
+        "size": row["Size"] or 0,
+        "created_at": timestamp(row["TimeCreation"]),
+        "updated_at": timestamp(row["TimeUpdate"] or row["TimeCreation"]),
+        "path": uri,
+        "capability": BIN_CAP if uri.startswith("cloudreve://trash") else CAP,
+        "owned": True,
+        "metadata": attrs,
+    }
+    if row["source"]:
+        result["primary_entity"] = row["source"].split("/")[-1]
+    if extended:
+        info = {
+            "storage_used": result["size"],
+            "storage_policy": POLICY,
+            "entities": [],
+        }
+        if row["source"]:
+            info["entities"].append(
+                {
+                    "id": result["primary_entity"],
+                    "type": 0,
+                    "size": result["size"],
+                    "created_at": result["updated_at"],
+                    "storage_policy": POLICY,
+                }
+            )
+        result["extended_info"] = info
+    return result
+
+
+def descendants(db, item):
+    return db.execute(
+        """WITH RECURSIVE tree(id) AS (
+        SELECT Id FROM FSitems WHERE ParentId=?
+        UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
+        ) SELECT id FROM tree""",
+        (item,),
+    ).fetchall()
+
+
+def matches(row, query):
+    terms = query.get("name", [])
+    check = any if "name_op_or" in query else all
+    if terms and not check(t.casefold() in row["label"].casefold() for t in terms):
+        return False
+    if "type" in query and query["type"][0] != (
+        "folder" if row["IsFolder"] else "file"
+    ):
+        return False
+    if "category" in query:
+        category = query["category"][0]
+        mime = mimetypes.guess_type(row["label"])[0] or ""
+        if (
+            row["IsFolder"]
+            or (
+                category == "document"
+                and not mime.startswith(("text/", "application/"))
+            )
+            or (category != "document" and not mime.startswith(category + "/"))
+        ):
+            return False
+    for name, key in (
+        ("size", "Size"),
+        ("created", "TimeCreation"),
+        ("updated", "TimeUpdate"),
+    ):
+        val = row[key] or 0
+        if name + "_gte" in query and val < int(query[name + "_gte"][0]):
+            return False
+        if name + "_lte" in query and val > int(query[name + "_lte"][0]):
+            return False
+    return True
+
+
+def listing(db, params):
+    uri = params.get("uri", "cloudreve://my/")
+    folder = resolve(db, uri)
+    query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
+    if query:
+        rows = [node(db, i) for (i,) in descendants(db, folder)]
+        rows = [r for r in rows if matches(r, query)]
+    else:
+        rows = db.execute(NODES + "WHERE f.ParentId=?", (folder,)).fetchall()
+    order = {
+        "name": "label",
+        "size": "Size",
+        "created_at": "TimeCreation",
+        "updated_at": "TimeUpdate",
+    }
+    field = order.get(params.get("order_by"), "label")
+    rows.sort(
+        key=lambda r: r[field].casefold() if field == "label" else r[field] or 0,
+        reverse=params.get("order_direction") == "desc",
+    )
+    rows.sort(key=lambda r: not r["IsFolder"])
+    page = max(0, int(params.get("page", 0)))
+    limit = min(1000, max(1, int(params.get("page_size") or 100)))
+    parent = describe(db, folder)
+    return {
+        "files": [
+            describe(db, r["Id"]) for r in rows[page * limit : (page + 1) * limit]
+        ],
+        "parent": parent,
+        "storage_policy": POLICY,
+        "props": {
+            "capability": parent["capability"],
+            "max_page_size": 1000,
+            "order_by_options": list(order),
+            "order_direction_options": ["asc", "desc"],
+        },
+        "pagination": {"page": page, "page_size": limit, "total_items": len(rows)},
+    }
+
+
+def create_session(db, body):
+    size = int(body["size"])
+    if not 0 <= size <= POLICY["max_size"]:
+        raise ValueError("Tamaño fuera de límites")
+    with db:
+        parent, name = resolve(db, body["uri"], parent=True, create_dirs=True)
+        if child(db, parent, name):
+            raise ValueError("Ya existe ese archivo")
+        uid = str(uuid.uuid4())
+        db.execute(
+            "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
+            (uid, "data/" + uuid.uuid4().hex),
+        )
+        db.execute("INSERT INTO td_pending VALUES(?,?,?,?)", (uid, parent, name, size))
+    return {
+        "uri": body["uri"],
+        "session_id": uid,
+        "chunk_size": BLOCK,
+        "storage_policy": POLICY,
+        "expires": int(time.time()) + 86400,
+        "upload_urls": [],
+    }
+
+
+async def upload(gw, uid, index, body):
+    db = gw.db
+    row = db.execute(
+        "SELECT * FROM td_uploads u JOIN td_pending p ON p.upload=u.id WHERE u.id=?",
+        (uid,),
+    ).fetchone()
+    if not row:
+        raise ValueError("Sesión de subida caducada")
+    size = row["size"]
+    count = max(1, (size + BLOCK - 1) // BLOCK)
+    if not 0 <= index < count or len(body) != min(BLOCK, size - index * BLOCK):
+        raise ValueError("Tamaño o número de bloque incorrecto")
+    await gw.put(row["key"], uid, index + 1, body)
+    if (
+        db.execute("SELECT count(*) FROM td_staging WHERE upload=?", (uid,)).fetchone()[
+            0
+        ]
+        == count
+    ):
+        with db:
+            gw.complete(row["key"], uid, size)
+            create(db, row["parent"], row["name"], row["key"], size)
+
+
+def erase(gw, item):
+    db = gw.db
+    if item in (ROOT, TRASH):
+        raise ValueError("Carpeta protegida")
+    for current in [i for (i,) in descendants(db, item)] + [item]:
+        key = node(db, current)["source"]
+        db.execute("DELETE FROM td_map WHERE item=?", (current,))
+        db.execute("DELETE FROM td_metadata WHERE item=?", (current,))
+        db.execute("DELETE FROM td_trash WHERE item=?", (current,))
+        db.execute("DELETE FROM FSitems WHERE Id=?", (current,))
+        if (
+            key
+            and not db.execute("SELECT 1 FROM td_map WHERE source=?", (key,)).fetchone()
+        ):
+            gw.retire(key)
+
+
+def duplicate(db, row, target):
+    created = create(
+        db, target, unique(db, target, row["label"]), row["source"], row["Size"] or 0
+    )
+    if row["IsFolder"]:
+        for r in db.execute(NODES + "WHERE f.ParentId=?", (row["Id"],)).fetchall():
+            duplicate(db, r, created["Id"])
+
+
+def change(gw, op, body):
+    db = gw.db
+    if op == "POST file/rename":
+        row = node(db, resolve(db, body["uri"]))
+        return describe(db, move(db, row, row["ParentId"], body["new_name"])["Id"])
+    if op == "DELETE file/trash":
+        for (item,) in db.execute("SELECT item FROM td_trash").fetchall():
+            erase(gw, item)
+        return
+    if op == "DELETE file/upload":
+        result = db.execute(
+            "SELECT key FROM td_uploads WHERE id=?", (body["id"],)
+        ).fetchone()
+        if result:
+            gw.abort(result[0], body["id"])
+        return
+    if op in ("PUT file/pin", "DELETE file/pin"):
+        pins = [
+            p for p in json.loads(meta(db, "pins", "[]")) if p["uri"] != body["uri"]
+        ]
+        if op.startswith("PUT"):
+            pins.append({"uri": body["uri"], "name": body.get("name")})
+        set_meta(db, "pins", json.dumps(pins))
+        return
+    for uri in body["uris"]:
+        item = resolve(db, uri)
+        if item in (ROOT, TRASH):
+            raise ValueError("Carpeta protegida")
+        row = node(db, item)
+        if op == "DELETE file":
+            if body.get("skip_soft_delete") or row["removed"]:
+                erase(gw, item)
+            else:
+                db.execute(
+                    "INSERT INTO td_trash VALUES(?,?,?,unixepoch())",
+                    (item, row["ParentId"], row["label"]),
+                )
+                move(db, row, TRASH, unique(db, TRASH, row["label"]))
+        elif op == "POST file/restore":
+            target = row["old_parent"]
+            if not row["removed"]:
+                raise ValueError("No está en la papelera")
+            if not db.execute(
+                "SELECT 1 FROM td_map WHERE item=?", (target,)
+            ).fetchone():
+                target = ROOT
+            move(db, row, target, unique(db, target, row["old_name"]))
+            db.execute("DELETE FROM td_trash WHERE item=?", (item,))
+        elif op == "POST file/move":
+            target = resolve(db, body["dst"])
+            if target == item or any(i == target for (i,) in descendants(db, item)):
+                raise ValueError("No puedes mover una carpeta dentro de sí misma")
+            if body.get("copy"):
+                duplicate(db, row, target)
+            else:
+                move(db, row, target, row["label"])
+        elif op == "PATCH file/metadata":
+            attrs = json.loads(row["attrs"] or "{}")
+            for patch in body["patches"]:
+                if patch["key"].startswith("sys:"):
+                    raise ValueError("Metadato reservado")
+                if patch.get("remove"):
+                    attrs.pop(patch["key"], None)
+                else:
+                    attrs[patch["key"]] = patch.get("value", "")
+            db.execute(
+                "INSERT OR REPLACE INTO td_metadata VALUES(?,?)",
+                (item, json.dumps(attrs)),
+            )

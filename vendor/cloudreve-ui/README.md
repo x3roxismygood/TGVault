@@ -1,0 +1,24 @@
+# Interfaz web de Cloudreve 4.20.0
+
+Esta carpeta contiene únicamente la distribución de la interfaz, el código fuente correspondiente y la [licencia GPL v3](LICENSE) de [Cloudreve](https://github.com/cloudreve/cloudreve/tree/4.20.0). Los derechos corresponden a sus respectivos autores.
+
+- [web.zip](web.zip) contiene los recursos estáticos sin modificar obtenidos con el comando oficial `cloudreve eject` de la [versión 4.20.0](https://github.com/cloudreve/cloudreve/releases/tag/4.20.0). Se comprimió el contenido de `data/statics/` desde la raíz, sin incluir el servidor ni su configuración.
+- [source.tar.gz](source.tar.gz) contiene el [código fuente de la interfaz](https://github.com/cloudreve/frontend/tree/092c1f54dfbead46213fc7d389283d8528779fc9), correspondiente al submódulo `assets` de esa versión. Incluye los archivos de compilación y dependencias declaradas.
+- TelegramDrive lee los recursos desde el ZIP. Al servir el HTML sustituye las variables de título, descripción e iconos. La API y la gestión de cuentas y almacenamiento se implementan en Python.
+
+Para reconstruir la interfaz, descomprime el código fuente y ejecuta estos comandos desde su carpeta con Node.js y Yarn Classic. El resultado estará en `build/`.
+
+```sh
+yarn install --frozen-lockfile
+yarn version --new-version 4.20.0 --no-git-tag-version
+NODE_OPTIONS=--max-old-space-size=8192 yarn run build
+```
+
+Para más detalles consulta el [script de compilación original](https://github.com/cloudreve/cloudreve/blob/4ed77c12b03fc4bba6b42cc06b941e35166aa2ad/.build/build-assets.sh).
+
+## SHA-256 de los archivos incluidos
+
+```text
+94e7948f7ec1687cec1b5fcae2445c863ae433993b8044e434a97768f9658212  web.zip
+032aad5b8cc17966a4d8c588f5b677f2680d0796c81b8107660bfbff2e01aa3f  source.tar.gz
+```

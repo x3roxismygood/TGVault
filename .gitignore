@@ -19,3 +19,5 @@ state/
 *.key
 telegram.json
 .ruff_cache/
+!vendor/cloudreve-ui/web.zip
+!vendor/cloudreve-ui/source.tar.gz

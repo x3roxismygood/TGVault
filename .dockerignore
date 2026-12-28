@@ -1,6 +1,11 @@
 **
 !Dockerfile
-!install_cloudreve.py
+!vendor
+!vendor/cloudreve-ui
+!vendor/cloudreve-ui/web.zip
+!vendor/cloudreve-ui/LICENSE
+!vendor/cloudreve-ui/source.tar.gz
+!vendor/cloudreve-ui/README.md
 !requirements.txt
 !drive
 !drive/*.py

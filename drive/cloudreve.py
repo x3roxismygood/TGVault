@@ -1,72 +1,73 @@
+"""Serve the bundled Cloudreve frontend directly from TelegramDrive."""
+
 import asyncio
+import hashlib
+import hmac
+import json
+import mimetypes
 import os
+import re
 import secrets
-import subprocess
+import sqlite3
 import tempfile
+import time
+import uuid
+import zipfile
+from collections import deque
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from aiohttp import web
 
-from .catalog import configure, copy_index, open_db
-from .gateway import Gateway
+from .catalog import (
+    BLOCK,
+    child,
+    configure,
+    copy_index,
+    create,
+    meta,
+    node,
+    open_db,
+    set_meta,
+)
+from .files import (
+    EXTS,
+    ICONS,
+    VIEWERS,
+    change,
+    create_session,
+    describe,
+    flags,
+    listing,
+    resolve,
+    timestamp,
+    upload,
+)
+from .gateway import Gateway, sha
 
-
-@asynccontextmanager
-async def server(root, initializing=False):
-    binary = os.environ.get("CLOUDREVE_BIN", "cloudreve")
-    bind = (
-        "127.0.0.1:15214"
-        if initializing
-        else os.environ.get("TD_LISTEN", "127.0.0.1:5212")
-    )
-    url = "http://127.0.0.1:" + bind.rsplit(":", 1)[1]
-    env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("CR_", "TG_", "TD_"))
-    }
-    env["CR_CONF_System__Listen"] = bind
-    process = await asyncio.create_subprocess_exec(
-        binary,
-        "server",
-        "-w",
-        "-c",
-        "data/conf.ini",
-        cwd=root,
-        env=env,
-        stdout=subprocess.DEVNULL if initializing else None,
-    )
-    try:
-        async with ClientSession(timeout=ClientTimeout(total=10)) as client:
-            for _ in range(120):
-                if process.returncode is not None:
-                    raise RuntimeError(
-                        "Cloudreve no ha arrancado. Revisa el puerto y la configuración"
-                    )
-                try:
-                    async with client.get(url + "/api/v4/site/ping") as res:
-                        if (await res.json()).get("data") != "4.20.0":
-                            raise RuntimeError("Se requiere Cloudreve 4.20.0")
-                    break
-                except (ClientError, TimeoutError):
-                    await asyncio.sleep(0.25)
-            else:
-                raise RuntimeError("Cloudreve no responde")
-        yield url, process
-    finally:
-        if process.returncode is None:
-            process.terminate()
-            try:
-                await asyncio.wait_for(process.wait(), 10)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
+WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 
 
-async def setup(home, email, password, site, source=None):
-    target = home / "instance"
-    if target.exists():
-        raise ValueError("Ya existe una instancia. Se ha conservado")
+def derive(password, salt):
+    return hashlib.scrypt(
+        password.encode(),
+        salt=bytes.fromhex(salt),
+        n=2**15,
+        r=8,
+        p=3,
+        maxmem=64 * 1024**2,
+    ).hex()
+
+
+def credentials(db, email, password, site):
+    if (
+        not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)
+        or not 12 <= len(password) <= 256
+    ):
+        raise ValueError(
+            "Indica un correo válido y una contraseña de 12 a 256 caracteres"
+        )
     u = urlsplit(site)
     if (
         u.scheme not in ("http", "https")
@@ -81,57 +82,394 @@ async def setup(home, email, password, site, source=None):
         raise ValueError(
             "Indica la URL pública con protocolo, sin rutas ni credenciales"
         )
-    if len(password) < 12:
-        raise ValueError("La contraseña debe tener al menos 12 caracteres")
+    salt = secrets.token_hex(16)
+    with db:
+        # Older installations mirrored the explorer into td_map. An imported
+        # display name must not hide a rename made after that original import.
+        if not meta(db, "password"):
+            db.execute("""UPDATE td_map SET display_name=(
+              SELECT Name FROM FSitems WHERE Id=td_map.item)
+              WHERE item!='0' AND EXISTS (SELECT 1 FROM FSitems
+                WHERE Id=td_map.item AND Name IS NOT td_map.original_name)""")
+            db.execute("UPDATE td_map SET display_name='' WHERE item='0'")
+            db.execute("UPDATE FSitems SET ParentId='0' WHERE Id='1' AND ParentId='-1'")
+        set_meta(db, "salt", salt)
+        set_meta(db, "password", derive(password, salt))
+        set_meta(db, "email", email.casefold())
+        set_meta(db, "site", site.rstrip("/"))
+        set_meta(db, "instance", secrets.token_hex(16))
+        db.execute("DELETE FROM td_sessions")
+
+
+async def setup(home, email, password, site, source=None):
+    if (home / "instance").exists():
+        raise ValueError("Ya existe una instancia. Se ha conservado")
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         root = Path(tmp) / "init"
-        (root / "data").mkdir(parents=True)
+        root.mkdir()
         if source:
             copy_index(source, root)
         (root / "master.key").write_bytes(secrets.token_bytes(32))
-        (root / "data/conf.ini").write_text(
-            "[System]\nMode = master\nListen = 127.0.0.1:5212\nSessionSecret = "
-            + secrets.token_hex(32)
-            + "\nHashIDSalt = "
-            + secrets.token_hex(32)
-            + "\n[Database]\nType = sqlite\nDBFile = data/cloudreve.db\n",
-            encoding="utf-8",
-        )
-        async with server(root, True) as (url, _), ClientSession() as client:
-
-            async def api(method, path, **kwargs):
-                async with client.request(
-                    method, url + "/api/v4/" + path, **kwargs
-                ) as result:
-                    data = await result.json()
-                    if data["code"] != 0:
-                        raise ValueError(
-                            f"Cloudreve rechazó {path} (código {data['code']})"
-                        )
-                    return data["data"]
-
-            credentials = {"email": email, "password": password, "language": "es"}
-            await api("POST", "user", json=credentials)
-            auth = await api("POST", "session/token", json=credentials)
-            await api(
-                "GET",
-                "file",
-                params={"uri": "cloudreve://my/"},
-                headers={"Authorization": "Bearer " + auth["token"]["access_token"]},
-            )
         with closing(open_db(root)) as db:
-            configure(db, site.rstrip("/"))
-        root.rename(target)
+            configure(db, site)
+            credentials(db, email, password, site)
+        root.rename(home / "instance")
+
+
+def reply(data=None, code=0, msg=""):
+    return web.json_response(
+        {"code": code, "data": data, "msg": msg}, headers={"Cache-Control": "no-store"}
+    )
+
+
+class UI:
+    def __init__(self, gw, assets):
+        self.gw, self.db, self.assets = gw, gw.db, assets
+        self.login_lock = asyncio.Lock()
+        self.failures = deque()
+        self.links = {}
+        self.site = meta(self.db, "site")
+        if not meta(self.db, "password"):
+            raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
+
+    def user(self):
+        email = meta(self.db, "email")
+        return {
+            "id": "owner",
+            "email": email,
+            "nickname": meta(self.db, "nick", email.split("@")[0]),
+            "status": "active",
+            "created_at": timestamp(1),
+            "language": meta(self.db, "language", "es-ES"),
+            "group": {
+                "id": "personal",
+                "name": "Personal",
+                "permission": flags(12),
+                "trash_retention": 0,
+            },
+            "pined": json.loads(meta(self.db, "pins", "[]")),
+            "disable_view_sync": True,
+        }
+
+    def session(self):
+        access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+        now = int(time.time())
+        with self.db:
+            self.db.execute("DELETE FROM td_sessions WHERE expires<=unixepoch()")
+            self.db.execute(
+                "INSERT INTO td_sessions VALUES(?,?,?,?)",
+                (sha(access.encode()), sha(refresh.encode()), now + 1800, now + 604800),
+            )
+        return {
+            "access_token": access,
+            "refresh_token": refresh,
+            "access_expires": timestamp(now + 1800),
+            "refresh_expires": timestamp(now + 604800),
+        }
+
+    async def api(self, req):
+        path = req.match_info["path"]
+        op = f"{req.method} {path}"
+        key = req.headers.get("Authorization", "")
+        access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
+        auth = self.db.execute(
+            "SELECT 1 FROM td_sessions WHERE access=? AND deadline>unixepoch()",
+            (access,),
+        ).fetchone()
+        try:
+            if op == "GET site/ping":
+                return reply("4.20.0")
+            if op.startswith("GET site/config/"):
+                cfg = {
+                    "title": "TelegramDrive",
+                    "instance_id": meta(self.db, "instance"),
+                    "logo": "/static/img/logo.svg",
+                    "logo_light": "/static/img/logo_light.svg",
+                    "register_enabled": False,
+                    "max_batch_size": 1000,
+                }
+                if auth:
+                    cfg["user"] = self.user()
+                if path.endswith("/explorer"):
+                    cfg.update(
+                        file_viewers=[{"viewers": VIEWERS}],
+                        thumbnail_width=400,
+                        thumbnail_height=300,
+                        icons=json.dumps(
+                            [
+                                {"icon": ICONS.get(k, k), "exts": v.split()}
+                                for k, v in EXTS.items()
+                            ]
+                        ),
+                    )
+                return reply(cfg)
+            if op == "GET session/prepare":
+                return reply({"password_enabled": True})
+            if op == "POST user":
+                return reply(None, 403, "Registro cerrado")
+            if op in (
+                "POST session/token",
+                "POST session/token/refresh",
+                "DELETE session/token",
+            ):
+                if not req.content_length or req.content_length > 4096:
+                    raise ValueError("Petición inválida")
+                data = await req.json()
+                if op == "POST session/token":
+                    async with self.login_lock:
+                        now = time.monotonic()
+                        while self.failures and self.failures[0] < now - 60:
+                            self.failures.popleft()
+                        if len(self.failures) >= 8:
+                            return reply(
+                                None, 429, "Demasiados intentos. Espera un minuto"
+                            )
+                        candidate = await asyncio.to_thread(
+                            derive, data["password"], meta(self.db, "salt")
+                        )
+                        if not hmac.compare_digest(
+                            candidate, meta(self.db, "password")
+                        ) or data["email"].casefold() != meta(self.db, "email"):
+                            self.failures.append(now)
+                            return reply(None, 40069, "Correo o contraseña incorrectos")
+                        self.failures.clear()
+                        return reply({"user": self.user(), "token": self.session()})
+                refresh = sha(data["refresh_token"].encode())
+                with self.db:
+                    valid = self.db.execute(
+                        "DELETE FROM td_sessions WHERE refresh=? AND expires>unixepoch()",
+                        (refresh,),
+                    ).rowcount
+                if not valid:
+                    return reply(None, 401, "Sesión caducada")
+                return reply(self.session() if req.method == "POST" else "")
+            if not auth:
+                return reply(None, 401, "Inicia sesión")
+            return reply(await self.files(req, op, access))
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            sqlite3.IntegrityError,
+            OverflowError,
+        ) as exc:
+            message = (
+                str(exc)
+                if type(exc) is ValueError
+                else "Petición inválida o nombre duplicado"
+            )
+            return reply(None, 400, message)
+
+    async def files(self, req, op, access):
+        db = self.db
+        if op == "GET user/me" or op == "GET user/info/owner":
+            return self.user()
+        if op == "GET user/capacity":
+            used = db.execute(
+                "SELECT coalesce(sum(size),0) FROM td_objects"
+            ).fetchone()[0]
+            return {"total": 2**60, "used": used}
+        if op == "GET user/setting":
+            return {
+                "disable_view_sync": True,
+                "version_retention_enabled": False,
+                "passwordless": False,
+                "two_fa_enabled": False,
+            }
+        if op == "GET file":
+            return listing(db, req.query)
+        if op == "GET file/info":
+            return describe(
+                db, req.query.get("id") or resolve(db, req.query["uri"]), True
+            )
+        if op.startswith("POST file/upload/"):
+            _, _, uid, index = op.split("/")
+            async with self.gw.slots:
+                return await upload(self.gw, uid, int(index), await req.read())
+        if op == "PUT file/content":
+            item = resolve(db, req.query["uri"])
+            async with self.gw.slots:
+                body = await req.read()
+                row = node(db, item)
+                if not row["source"] or (
+                    req.query.get("previous")
+                    and req.query["previous"] != describe(db, item)["primary_entity"]
+                ):
+                    raise ValueError("El archivo ha cambiado")
+                return await self.replace(item, body, row["source"])
+        data = await req.json() if req.can_read_body else {}
+        if op == "PUT file/upload":
+            return create_session(db, data)
+        if op == "POST file/create":
+            parent, name = resolve(db, data["uri"], parent=True)
+            if child(db, parent, name):
+                raise ValueError("Nombre duplicado")
+            if data["type"] == "folder":
+                with db:
+                    return describe(db, create(db, parent, name)["Id"])
+            uid = create_session(db, {"uri": data["uri"], "size": 0})["session_id"]
+            await upload(self.gw, uid, 0, b"")
+            return describe(db, resolve(db, data["uri"]))
+        if op == "POST file/url":
+            now = int(time.time())
+            self.links = {k: v for k, v in self.links.items() if v[0] > now}
+            urls = []
+            for uri in data["uris"]:
+                item = resolve(db, uri)
+                row = node(db, item)
+                if not row["source"] or len(self.links) > 10000:
+                    raise ValueError("Documento no disponible")
+                code = secrets.token_urlsafe(32)
+                self.links[code] = (
+                    now + 900,
+                    item,
+                    row["source"],
+                    bool(data.get("download")),
+                    access,
+                )
+                urls.append({"url": self.site + "/content/" + code})
+            return {"urls": urls, "expires": timestamp(now + 900)}
+        if op == "PATCH user/setting":
+            with db:
+                for k in ("nick", "language"):
+                    if k in data and isinstance(data[k], str):
+                        set_meta(db, k, data[k][:64])
+                if "new_password" in data:
+                    raise ValueError("Usa web-setup desde la terminal")
+            return self.user()
+        if op == "PATCH file/view":
+            return None
+        if op in (
+            "DELETE file",
+            "DELETE file/upload",
+            "DELETE file/trash",
+            "POST file/move",
+            "POST file/restore",
+            "POST file/rename",
+            "PATCH file/metadata",
+            "PUT file/pin",
+            "DELETE file/pin",
+        ):
+            with db:
+                return change(self.gw, op, data)
+        raise ValueError("Función no disponible en TelegramDrive")
+
+    async def replace(self, item, body, previous):
+        db = self.db
+        key = "data/" + uuid.uuid4().hex
+        await self.gw.put(key, None, 1, body)
+        with db:
+            if not db.execute(
+                "UPDATE td_map SET source=? WHERE item=? AND source=?",
+                (key, item, previous),
+            ).rowcount:
+                self.gw.retire(key)
+            else:
+                db.execute(
+                    "UPDATE FSitems SET Size=?,TimeUpdate=unixepoch(),MessageId=0,RemoteId=NULL,RemoteUniqueId=NULL,IdInMessage=NULL WHERE Id=?",
+                    (len(body), item),
+                )
+                if not db.execute(
+                    "SELECT 1 FROM td_map WHERE source=?", (previous,)
+                ).fetchone():
+                    self.gw.retire(previous)
+                return describe(db, item)
+        raise ValueError("El archivo ha cambiado")
+
+    async def download(self, req):
+        link = self.links.get(req.match_info["token"])
+        if not link or link[0] <= time.time():
+            raise web.HTTPGone()
+        _, item, key, download, access = link
+        row = self.db.execute(
+            "SELECT Name FROM FSitems f JOIN td_map m ON m.item=f.Id WHERE m.item=? AND m.source=?",
+            (item, key),
+        ).fetchone()
+        if (
+            not row
+            or not self.db.execute(
+                "SELECT 1 FROM td_sessions WHERE access=?", (access,)
+            ).fetchone()
+        ):
+            raise web.HTTPNotFound()
+        mime = mimetypes.guess_type(row[0])[0] or "application/octet-stream"
+        safe = (
+            mime.startswith(("image/", "video/", "audio/"))
+            and mime != "image/svg+xml"
+            or mime == "application/pdf"
+        )
+        disposition = "inline" if safe and not download else "attachment"
+        headers = {
+            "Content-Type": mime if safe else "application/octet-stream",
+            "Content-Disposition": disposition
+            + "; filename*=UTF-8''"
+            + quote(row[0], safe=""),
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+        }
+        async with self.gw.slots:
+            return await self.gw.read(req, key, headers)
+
+    async def static(self, req):
+        name = req.match_info["name"]
+        if name == "manifest.json":
+            return web.json_response(
+                {
+                    "name": "TelegramDrive",
+                    "short_name": "TelegramDrive",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "icons": [],
+                }
+            )
+        if name not in self.assets.NameToInfo:
+            if name.startswith(("assets/", "static/", "locales/", "api/")):
+                raise web.HTTPNotFound()
+            name = "index.html"
+        content = self.assets.read(name)
+        if name == "index.html":
+            for k, v in {
+                "siteName": "TelegramDrive",
+                "siteDes": "Archivos privados",
+                "siteScript": "",
+                "pwa_small_icon": "/static/img/favicon.ico",
+                "pwa_medium_icon": "/static/img/logo192.png",
+            }.items():
+                content = content.replace(("{" + k + "}").encode(), v.encode())
+        mime = (
+            "text/javascript"
+            if name.endswith((".js", ".mjs"))
+            else mimetypes.guess_type(name)[0]
+        )
+        return web.Response(
+            body=content,
+            content_type=mime or "application/octet-stream",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "public,max-age=31536000,immutable"
+                if name.startswith("assets/")
+                else "no-cache",
+            },
+        )
 
 
 @asynccontextmanager
 async def running(root, db, remote):
-    gateway = Gateway(root, db, remote)
-    runner = web.AppRunner(gateway.app, access_log=None)
-    await runner.setup()
-    try:
-        await web.TCPSite(runner, "127.0.0.1", 15213).start()
-        async with server(root) as (url, process):
-            yield url, process, gateway
-    finally:
-        await runner.cleanup()
+    gw = Gateway(root, db, remote)
+    host, port = os.environ.get("TD_LISTEN", "127.0.0.1:5212").rsplit(":", 1)
+    with zipfile.ZipFile(WEB) as archive:
+        ui = UI(gw, archive)
+        app = web.Application(client_max_size=BLOCK + 1)
+        app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
+        app.router.add_get("/content/{token}", ui.download)
+        app.router.add_get("/{name:.*}", ui.static)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, host, int(port)).start()
+            yield ui.site, gw
+        finally:
+            await runner.cleanup()

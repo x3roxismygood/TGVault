@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from contextlib import closing
 from pathlib import Path
@@ -25,8 +26,7 @@ class MemoryRemote:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.getenv("CLOUDREVE_BIN"), reason="Falta Cloudreve 4.20.0")
-async def test_official_binary(tmp_path, monkeypatch):
+async def test_bundled_ui(tmp_path, monkeypatch):
     site = "http://127.0.0.1:15215"
     monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15215")
     email, password = "integration@example.org", secrets.token_hex(16)
@@ -35,15 +35,25 @@ async def test_official_binary(tmp_path, monkeypatch):
     root = tmp_path / "instance"
     with closing(open_db(root)) as db:
         sync(db)
-        assert not db.execute("PRAGMA cr.foreign_key_check").fetchall()
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert (
             db.execute("SELECT count(*) FROM td_map").fetchone()[0]
             == db.execute("SELECT count(*)-1 FROM FSitems").fetchone()[0]
         )
         remote = MemoryRemote()
-        async with running(root, db, remote) as (url, _, gw), ClientSession() as client:
+        async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
-                assert res.status == 200 and "<html" in await res.text()
+                html = await res.text()
+                assert res.status == 200 and "TelegramDrive" in html
+                resources = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
+                assert any(x.endswith(".js") for x in resources)
+                for path in resources:
+                    async with client.get(site + path) as resource:
+                        assert (
+                            resource.status == 200 and len(await resource.read()) > 100
+                        )
+            async with client.get(site + "/api/v4/file") as res:
+                assert (await res.json())["code"] == 401
 
             async def api(method, path, **kwargs):
                 async with client.request(
@@ -67,10 +77,13 @@ async def test_official_binary(tmp_path, monkeypatch):
                 upload = await api(
                     "PUT", "file/upload", json={"uri": uri, "size": size}
                 )
-                assert upload["storage_policy"]["type"] == "s3"
-                await api(
-                    "POST", "file/upload/" + upload["session_id"] + "/0", data=body
-                )
+                assert upload["storage_policy"]["type"] == "local"
+                for index, offset in enumerate(range(0, size, BLOCK)):
+                    await api(
+                        "POST",
+                        "file/upload/" + upload["session_id"] + "/" + str(index),
+                        data=body[offset : offset + BLOCK],
+                    )
                 sync(db)
                 assert (
                     db.execute(

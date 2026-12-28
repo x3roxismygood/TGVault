@@ -1,9 +1,7 @@
-"""T-Drive index. Only initialization writes to Cloudreve's own database."""
+"""Metadata in the local T-Drive index."""
 
-import json
 import mimetypes
 import re
-import secrets
 import sqlite3
 import time
 import uuid
@@ -11,7 +9,7 @@ from pathlib import Path
 
 DB_NAME = "T-Drive_FileSystem.db"
 BLOCK = 32 * 1024**2
-ENDPOINT = "http://127.0.0.1:15213"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS FSitems (
  Id varchar primary key not null, IdInMessage integer, IsActive integer, ParentId varchar,
@@ -20,9 +18,16 @@ CREATE TABLE IF NOT EXISTS FSitems (
  Icon varchar, Type varchar, ThumbnailUrl varchar, RemoteId varchar, RemoteUniqueId varchar,
  Note varchar, SizeNormal varchar, DateNormal varchar, ExtentionNormal varchar);
 CREATE TABLE IF NOT EXISTS td_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS td_sessions (access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER);
 CREATE TABLE IF NOT EXISTS td_map (
  file_id INTEGER PRIMARY KEY, item TEXT NOT NULL UNIQUE, source TEXT,
  original_name TEXT, display_name TEXT);
+CREATE TABLE IF NOT EXISTS td_trash (item TEXT PRIMARY KEY, parent TEXT, name TEXT, removed INTEGER);
+CREATE TABLE IF NOT EXISTS td_metadata (item TEXT PRIMARY KEY, attrs TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS td_pending (upload TEXT PRIMARY KEY REFERENCES td_uploads(id) ON DELETE CASCADE,
+ parent TEXT NOT NULL,name TEXT NOT NULL,size INTEGER, UNIQUE(parent,name));
+CREATE INDEX IF NOT EXISTS td_parent ON FSitems(ParentId);
+CREATE INDEX IF NOT EXISTS td_source ON td_map(source);
 CREATE TABLE IF NOT EXISTS td_objects (
  key TEXT PRIMARY KEY, size INTEGER NOT NULL, etag TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS td_parts (
@@ -45,8 +50,8 @@ def open_db(root):
     db = sqlite3.connect(root / DB_NAME, timeout=10)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA trusted_schema=OFF")
     db.executescript(SCHEMA)
-    db.execute("ATTACH DATABASE ? AS cr", (str(root / "data/cloudreve.db"),))
     return db
 
 
@@ -83,189 +88,177 @@ def copy_index(source: Path, root: Path):
     src.close()
 
 
-def configure(db, site):
-    """Run offline, once, against a fresh 4.20.0 installation."""
-    if (
-        meta(db, "initialized")
-        or db.execute("SELECT count(*) FROM cr.entities").fetchone()[0]
-    ):
-        raise ValueError("Se necesita una instalación nueva")
-    (root_id,) = db.execute(
-        "SELECT id FROM cr.files WHERE owner_id=1 AND file_children IS NULL AND name=''"
+ROOT = "0"
+TRASH = "trash"
+NODES = """SELECT f.*,m.source,coalesce(m.display_name,f.Name) label,
+            t.parent old_parent,t.name old_name,t.removed,x.attrs
+            FROM FSitems f JOIN td_map m ON m.item=f.Id
+            LEFT JOIN td_trash t ON t.item=f.Id
+            LEFT JOIN td_metadata x ON x.item=f.Id """
+
+
+def node(db, item):
+    row = db.execute(NODES + "WHERE f.Id=?", (item,)).fetchone()
+    if not row:
+        raise ValueError("No se encuentra el archivo")
+    return row
+
+
+def child(db, parent, label):
+    return db.execute(
+        NODES + "WHERE f.ParentId=? AND coalesce(m.display_name,f.Name)=?",
+        (parent, label),
     ).fetchone()
-    settings = {
-        "region": "us-east-1",
-        "s3_path_style": True,
-        "internal_proxy": True,
-        "relay": True,
-        "chunk_size": BLOCK,
-        "s3_delete_batch_size": 1,
-    }
-    with db:
+
+
+def unique(db, parent, base):
+    name = base
+    i = 1
+    while child(db, parent, name):
+        i += 1
+        name = f"{Path(base).stem} ({i}){Path(base).suffix}"
+    return name
+
+
+def mapped(db):
+    """Build the UI mapping in one transaction without changing imported names."""
+    for item, parent, name in [
+        ("-1", "-2", "Search"),
+        ("0", "-1", "Home"),
+        ("1", "-1", "New documents"),
+    ]:
         db.execute(
-            """UPDATE cr.storage_policies SET name='Telegram',type='s3',server=?,
-            bucket_name='drive',is_private=1,access_key='tdrive',secret_key=?,
-            dir_name_rule='data',file_name_rule='{randomkey16}{randomkey16}',
-            max_size=?,settings=? WHERE id=1""",
-            (ENDPOINT, secrets.token_hex(32), BLOCK * 10000, json.dumps(settings)),
+            """INSERT OR IGNORE INTO FSitems
+            (Id,ParentId,Name,IsFolder,IsActive,Size,MessageId,TimeCreation,TimeUpdate)
+            VALUES(?,?,?,1,0,0,0,unixepoch(),unixepoch())""",
+            (item, parent, name),
         )
-        db.execute("UPDATE cr.groups SET max_storage=? WHERE id=1", (2**60,))
-        for name, value in {
-            "register_enabled": "0",
-            "siteName": "TelegramDrive",
-            "siteTitle": "Archivos privados",
-            "siteURL": site,
-        }.items():
-            db.execute(
-                """INSERT INTO cr.settings(created_at,updated_at,name,value)
-                VALUES(CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,?,?)
-                ON CONFLICT(name) DO UPDATE SET value=excluded.value""",
-                (name, value),
-            )
-        for item, parent, name in [
-            ("-1", "-2", "Search"),
-            ("0", "-1", "Home"),
-            ("1", "-1", "New documents"),
-        ]:
-            db.execute(
-                """INSERT OR IGNORE INTO FSitems
-                (Id,ParentId,Name,IsFolder,IsActive,Size,MessageId,TimeCreation,TimeUpdate)
-                VALUES(?,?,?,1,0,0,0,unixepoch(),unixepoch())""",
-                (item, parent, name),
-            )
-        db.execute("INSERT INTO td_map(file_id,item) VALUES(?, '0')", (root_id,))
-        import_tree(db, root_id)
-        set_meta(db, "initialized", 1)
-
-
-def import_tree(db, root_id):
-    parents = {"0": root_id, "-1": root_id}
+    db.execute("INSERT INTO td_map(item,display_name) VALUES('0','')")
+    folders = {ROOT}
     pending = list(
         db.execute("SELECT * FROM FSitems WHERE Id NOT IN ('-1','0') ORDER BY Id")
     )
-    total = 0
     while pending:
-        before = len(pending)
         deferred = []
         for row in pending:
-            if row["ParentId"] not in parents:
+            parent = ROOT if row["ParentId"] == "-1" else row["ParentId"]
+            if parent not in folders:
                 deferred.append(row)
                 continue
-            parent = parents[row["ParentId"]]
             item = row["Id"]
             base = (
                 re.sub(r"[/\\\x00-\x1f]", "_", row["Name"] or "").strip(" .")
                 or "Sin nombre"
             )
-            name = base
-            i = 1
-            while db.execute(
-                "SELECT 1 FROM cr.files WHERE file_children=? AND name=?",
-                (parent, name),
-            ).fetchone():
-                i += 1
-                name = f"{Path(base).stem} ({i}){Path(base).suffix}"
-            folder = bool(row["IsFolder"])
-            size = row["Size"] or 0
-            created = row["TimeCreation"] or int(time.time())
-            updated = row["TimeUpdate"] or created
-            fid = db.execute(
-                """INSERT INTO cr.files
-                (created_at,updated_at,type,name,size,file_children,owner_id)
-                VALUES(datetime(?,'unixepoch'),datetime(?,'unixepoch'),?,?,?,?,1)""",
-                (created, updated, int(folder), name, size, parent),
-            ).lastrowid
+            label = unique(db, parent, base)
+            if parent != row["ParentId"]:
+                db.execute("UPDATE FSitems SET ParentId=? WHERE Id=?", (parent, item))
             key = None
-            if folder:
-                parents[item] = fid
+            if row["IsFolder"]:
+                folders.add(item)
             else:
                 message = row["MessageId"] or 0
+                size = row["Size"] or 0
                 if message <= 0 or message % (1 << 20) or size < 0:
                     raise ValueError("Referencia de T-Drive inválida")
                 key = "legacy/" + uuid.uuid4().hex
                 db.execute(
                     "INSERT INTO td_objects VALUES(?,?,?,?)",
-                    (key, size, uuid.uuid4().hex, created),
+                    (
+                        key,
+                        size,
+                        uuid.uuid4().hex,
+                        row["TimeCreation"] or int(time.time()),
+                    ),
                 )
                 db.execute(
                     "INSERT INTO td_parts(key,num,size,message,legacy) VALUES(?,1,?,?,1)",
                     (key, size, message >> 20),
                 )
-                eid = db.execute(
-                    """INSERT INTO cr.entities
-                    (created_at,updated_at,type,source,size,storage_policy_entities,created_by)
-                    VALUES(datetime(?,'unixepoch'),datetime(?,'unixepoch'),0,?,?,1,1)""",
-                    (created, updated, key, size),
-                ).lastrowid
-                db.execute("INSERT INTO cr.file_entities VALUES(?,?)", (fid, eid))
-                db.execute(
-                    "UPDATE cr.files SET primary_entity=? WHERE id=?", (eid, fid)
-                )
-                total += size
             db.execute(
-                "INSERT INTO td_map VALUES(?,?,?,?,?)",
-                (fid, item, key, row["Name"], name),
+                "INSERT INTO td_map(item,source,original_name,display_name) VALUES(?,?,?,?)",
+                (item, key, row["Name"], label),
             )
-        if before == len(deferred):
+        if len(pending) == len(deferred):
             raise ValueError("Hay carpetas cíclicas o sin padre en FSitems")
         pending = deferred
-    db.execute("UPDATE cr.users SET storage=storage+? WHERE id=1", (total,))
+
+
+def configure(db, site):
+    if meta(db, "initialized"):
+        raise ValueError("Ya existe el índice")
+    with db:
+        mapped(db)
+        set_meta(db, "site", site)
+        set_meta(db, "initialized", 1)
+
+
+def check_name(name):
+    if (
+        not isinstance(name, str)
+        or not name.strip(" .")
+        or len(name) > 255
+        or re.search(r"[/\\\x00-\x1f]", name)
+    ):
+        raise ValueError("Nombre no válido")
+
+
+def create(db, parent, name, key=None, size=0):
+    check_name(name)
+    if not node(db, parent)["IsFolder"] or child(db, parent, name):
+        raise ValueError("Destino incorrecto o nombre en uso")
+    item = str(uuid.uuid4())
+    db.execute(
+        """INSERT INTO FSitems
+        (Id,ParentId,Name,IsFolder,Size,TimeCreation,TimeUpdate,IsActive,Extention,MimeType,MessageId)
+        VALUES(?,?,?,?,?,unixepoch(),unixepoch(),0,?,?,0)""",
+        (
+            item,
+            parent,
+            name,
+            int(key is None),
+            size,
+            Path(name).suffix.lstrip("."),
+            mimetypes.guess_type(name)[0],
+        ),
+    )
+    db.execute(
+        "INSERT INTO td_map(item,source,display_name) VALUES(?,?,?)", (item, key, name)
+    )
+    return node(db, item)
+
+
+def move(db, row, parent, name):
+    check_name(name)
+    if row["Id"] in (ROOT, TRASH) or (
+        parent != TRASH and not node(db, parent)["IsFolder"]
+    ):
+        raise ValueError("Destino no válido")
+    cursor = parent
+    while cursor not in (ROOT, TRASH):
+        if cursor == row["Id"]:
+            raise ValueError("Una carpeta no puede contenerse a sí misma")
+        cursor = node(db, cursor)["ParentId"]
+    same = child(db, parent, name)
+    if same and same["Id"] != row["Id"]:
+        raise ValueError("Ya existe el nombre de destino")
+    db.execute(
+        """UPDATE FSitems SET ParentId=?,Name=?,TimeUpdate=unixepoch(),Extention=?,MimeType=? WHERE Id=?""",
+        (
+            parent,
+            name,
+            Path(name).suffix.lstrip("."),
+            mimetypes.guess_type(name)[0],
+            row["Id"],
+        ),
+    )
+    db.execute("UPDATE td_map SET display_name=? WHERE item=?", (name, row["Id"]))
+    return node(db, row["Id"])
 
 
 def sync(db):
-    """Reflect the owner's live tree, including versions, moves, copies and trash."""
-    rows = db.execute("""SELECT f.id,f.name,f.type,f.size,f.file_children,e.source,
-        m.item,m.original_name,m.display_name,p.message,p.document,p.legacy,
-        unixepoch(substr(f.created_at,1,19)) created,unixepoch(substr(f.updated_at,1,19)) updated
-        FROM cr.files f LEFT JOIN cr.entities e ON e.id=f.primary_entity
-        LEFT JOIN td_map m ON m.file_id=f.id
-        LEFT JOIN td_parts p ON p.key=e.source AND p.num=1
-        WHERE f.owner_id=1 AND (f.type=1 OR e.upload_session_id IS NULL)""").fetchall()
-    ids = {r["id"]: r["item"] or str(uuid.uuid4()) for r in rows}
-    if "0" not in ids.values():
-        raise ValueError("No se encuentra la raíz de Cloudreve")
     with db:
-        for r in rows:
-            if r["file_children"] not in ids:
-                continue
-            item, parent = ids[r["id"]], ids[r["file_children"]]
-            name = r["original_name"] if r["name"] == r["display_name"] else r["name"]
-            ext = Path(name).suffix.lstrip(".")
-            mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
-            msg = (r["message"] or 0) << 20
-            db.execute(
-                """INSERT INTO td_map VALUES(?,?,?,?,?)
-                ON CONFLICT(file_id) DO UPDATE SET source=excluded.source
-                WHERE source IS NOT excluded.source""",
-                (r["id"], item, r["source"], None, None),
-            )
-            db.execute(
-                """INSERT INTO FSitems
-                (Id,ParentId,Name,IsFolder,Size,TimeCreation,TimeUpdate,IsActive,
-                 Extention,MimeType,MessageId,RemoteId)
-                VALUES(?,?,?,?,?,?,?,0,?,?,?,?)
-                ON CONFLICT(Id) DO UPDATE SET ParentId=excluded.ParentId,Name=excluded.Name,
-                TimeUpdate=excluded.TimeUpdate,Size=excluded.Size,Extention=excluded.Extention,
-                MimeType=excluded.MimeType,MessageId=excluded.MessageId,
-                RemoteId=CASE WHEN MessageId=excluded.MessageId THEN RemoteId ELSE excluded.RemoteId END,
-                RemoteUniqueId=CASE WHEN MessageId=excluded.MessageId THEN RemoteUniqueId ELSE NULL END,
-                IdInMessage=CASE WHEN MessageId=excluded.MessageId THEN IdInMessage ELSE NULL END
-                WHERE ParentId IS NOT excluded.ParentId OR Name IS NOT excluded.Name
-                OR Size IS NOT excluded.Size OR coalesce(MessageId,0) != excluded.MessageId""",
-                (
-                    item,
-                    parent,
-                    name,
-                    r["type"],
-                    r["size"],
-                    r["created"],
-                    r["updated"],
-                    ext,
-                    mime,
-                    msg,
-                    r["document"],
-                ),
-            )
-        db.execute("""DELETE FROM FSitems WHERE Id IN
-            (SELECT item FROM td_map WHERE file_id NOT IN (SELECT id FROM cr.files))""")
-        db.execute("DELETE FROM td_map WHERE file_id NOT IN (SELECT id FROM cr.files)")
+        db.execute("""UPDATE FSitems AS f SET MessageId=p.message<<20,RemoteId=p.document
+        FROM td_map m JOIN td_parts p ON m.source=p.key AND p.num=1
+        WHERE f.Id=m.item AND p.legacy=0 AND p.message IS NOT NULL
+        AND f.MessageId IS NOT (p.message<<20)""")

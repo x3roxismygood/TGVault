@@ -12,7 +12,7 @@ import portalocker
 from telethon import errors
 
 from .catalog import DB_NAME, meta, open_db, sync
-from .cloudreve import running, setup
+from .cloudreve import credentials, running, setup
 from .telegram import AUTH_ERRORS, WAITS, connect, worker
 
 
@@ -41,7 +41,7 @@ async def serve(root, db, remote):
     loop = asyncio.get_running_loop()
     if os.name != "nt":
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
-    async with running(root, db, remote) as (url, process, gw):
+    async with running(root, db, remote) as (url, gw):
         print(
             f"TelegramDrive activo en {url}. Usa status para comprobar los envíos",
             flush=True,
@@ -49,7 +49,7 @@ async def serve(root, db, remote):
         task = asyncio.create_task(worker(gw))
         cleanup = 0
         try:
-            while process.returncode is None:
+            while True:
                 if task.done():
                     task.result()
                 if time.monotonic() >= cleanup:
@@ -61,7 +61,6 @@ async def serve(root, db, remote):
                     if "locked" not in str(exc):
                         raise
                 await asyncio.sleep(3)
-            raise RuntimeError("Cloudreve se ha detenido")
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):
@@ -76,6 +75,9 @@ async def main():
     init = sub.add_parser("init")
     init.add_argument("--import-db", type=Path)
     init.add_argument("--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212"))
+    sub.add_parser("web-setup").add_argument(
+        "--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212")
+    )
     sub.add_parser("login").add_argument("--qr", action="store_true")
     sub.add_parser("logout")
     sub.add_parser("status")
@@ -93,11 +95,18 @@ async def main():
         status(root)
         return
     with portalocker.Lock(home / "drive.lock", timeout=0):
-        if args.action == "init":
-            email = input("Correo del administrador de Cloudreve > ").strip()
+        if args.action in ("init", "web-setup"):
+            email = input("Correo del administrador de TelegramDrive > ").strip()
             password = getpass.getpass("Nueva contraseña web (mínimo 12 caracteres) > ")
             if password != getpass.getpass("Repite la contraseña > "):
                 raise ValueError("Las contraseñas no coinciden")
+            if args.action == "web-setup":
+                with closing(open_db(root)) as db:
+                    credentials(db, email, password, args.site)
+                print(
+                    "Acceso web actualizado. Se han cerrado las sesiones web anteriores"
+                )
+                return
             await setup(home, email, password, args.site, args.import_db)
             print("Índice preparado. Ejecuta login para vincular Telegram")
             return

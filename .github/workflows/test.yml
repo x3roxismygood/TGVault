@@ -14,11 +14,11 @@ jobs:
         run: |
           docker compose config --quiet
           docker build -t telegramdrive-ci .
-      - name: Test with official Cloudreve and simulated Telegram
+      - name: Test bundled Cloudreve UI and simulated Telegram
         run: |
           docker run --rm --entrypoint sh \
             -v "$PWD/tests:/app/tests:ro" -v "$PWD/pytest.ini:/app/pytest.ini:ro" \
-            -e CLOUDREVE_BIN=/usr/local/bin/cloudreve telegramdrive-ci -ec '
+            telegramdrive-ci -ec '
               python -m pip install --user pytest pytest-asyncio
               python -m pytest -p no:cacheprovider -q
             '
