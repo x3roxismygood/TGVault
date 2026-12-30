@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+from ipaddress import ip_address
 import json
 import mimetypes
 import os
@@ -165,7 +166,17 @@ class UI:
     def __init__(self, gw, assets):
         self.gw, self.db, self.assets = gw, gw.db, assets
         self.login_lock = asyncio.Lock()
-        self.failures = deque()
+        self.failures = {}
+        try:
+            self.proxies = {
+                ip_address(ip.strip())
+                for ip in os.getenv("TD_TRUSTED_PROXIES", "").split(",")
+                if ip.strip()
+            }
+        except ValueError:
+            raise ValueError(
+                "TD_TRUSTED_PROXIES requiere direcciones IP separadas por comas"
+            ) from None
         self.links = {}
         self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
@@ -267,6 +278,17 @@ class UI:
             "refresh_expires": timestamp(now + 604800),
         }
 
+    def login_ip(self, req):
+        peer = ip_address(req.remote or "0.0.0.0")
+        if peer in self.proxies:
+            try:
+                return ip_address(
+                    req.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+                )
+            except ValueError:
+                pass
+        return peer
+
     async def api(self, req):
         path = req.match_info["path"]
         op = f"{req.method} {path}"
@@ -324,9 +346,16 @@ class UI:
                 if op == "POST session/token":
                     async with self.login_lock:
                         now = time.monotonic()
-                        while self.failures and self.failures[0] < now - 60:
-                            self.failures.popleft()
-                        if len(self.failures) >= 8:
+                        ip = self.login_ip(req)
+                        self.failures = {
+                            k: v
+                            for k, v in self.failures.items()
+                            if v and v[-1] > now - 60
+                        }
+                        failures = self.failures.setdefault(ip, deque())
+                        while failures and failures[0] <= now - 60:
+                            failures.popleft()
+                        if len(failures) >= 8:
                             return reply(
                                 None, 429, "Demasiados intentos. Espera un minuto"
                             )
@@ -336,9 +365,9 @@ class UI:
                         if not hmac.compare_digest(
                             candidate, meta(self.db, "password")
                         ) or data["email"].casefold() != meta(self.db, "email"):
-                            self.failures.append(now)
+                            failures.append(now)
                             return reply(None, 40069, "Correo o contraseña incorrectos")
-                        self.failures.clear()
+                        del self.failures[ip]
                         return reply({"user": self.user(), "token": self.session()})
                 refresh = sha(data["refresh_token"].encode())
                 if req.method == "POST":
