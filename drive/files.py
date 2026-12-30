@@ -391,6 +391,8 @@ def change(gw, op, body):
             move(db, row, target, unique(db, target, row["old_name"]))
             db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "POST file/move":
+            if parts(body["dst"])[0] == TRASH:
+                raise ValueError("Usa Eliminar para enviar a la papelera")
             target = resolve(db, body["dst"])
             if target == item or any(i == target for (i,) in descendants(db, item)):
                 raise ValueError("No puedes mover una carpeta dentro de sí misma")
@@ -398,6 +400,7 @@ def change(gw, op, body):
                 duplicate(db, row, target)
             else:
                 move(db, row, target, row["label"])
+                db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "PATCH file/metadata":
             attrs = json.loads(row["attrs"] or "{}")
             for patch in body["patches"]:
