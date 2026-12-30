@@ -15,6 +15,10 @@ WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWai
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
 
 
+class LoginRequired(ValueError):
+    """Falta la sesión de Telegram o la vinculación local."""
+
+
 async def authenticate(client, qr=False):
     if await client.is_user_authorized():
         return
@@ -98,7 +102,7 @@ async def connect(root, db, action, qr=False):
     config = root / "telegram.json"
     if not config.exists():
         if action != "login":
-            raise ValueError("Primero ejecuta login")
+            raise LoginRequired("Primero ejecuta login")
         api_id = int((await asyncio.to_thread(input, "Telegram API ID > ")).strip())
         api_hash = (
             await asyncio.to_thread(getpass.getpass, "Telegram API hash > ")
@@ -143,10 +147,10 @@ async def connect(root, db, action, qr=False):
             await authenticate(client, qr)
         me = await client.get_me()
         if not me or me.bot:
-            raise ValueError("Se necesita una sesión de usuario. Ejecuta login")
+            raise LoginRequired("Se necesita una sesión de usuario. Ejecuta login")
         if not meta(db, "owner"):
             if action != "login":
-                raise ValueError("Vincula la cuenta mediante login")
+                raise LoginRequired("Vincula la cuenta mediante login")
             if db.execute("SELECT 1 FROM td_parts WHERE legacy=1 LIMIT 1").fetchone():
                 print(
                     "Se ha importado un índice de T-Drive. Debes usar la cuenta original."

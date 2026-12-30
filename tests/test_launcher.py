@@ -247,3 +247,33 @@ def test_invalid_listener(monkeypatch, bad):
     monkeypatch.setenv("TD_LISTEN", bad)
     with pytest.raises(ValueError, match="TD_LISTEN"):
         listen_address()
+
+
+@pytest.mark.asyncio
+async def test_start_reconnects_and_prompts_after_logout(installation, monkeypatch):
+    from types import SimpleNamespace
+
+    from drive import telegram
+
+    (installation / "telegram.json").write_text("{}")
+    client = AsyncMock()
+    client.connect.side_effect = [OSError("sin red"), None, None]
+    client.get_me.side_effect = [None, SimpleNamespace(bot=False, id=1)]
+    monkeypatch.setattr(telegram, "TelegramClient", lambda *a, **kw: client)
+    authenticate = AsyncMock()
+    monkeypatch.setattr(telegram, "authenticate", authenticate)
+
+    def stop_after_link(gw):
+        assert gw.remote.owner == 1
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(cli, "worker", AsyncMock(side_effect=stop_after_link))
+    with closing(open_db(installation)) as db:
+        with db:
+            set_meta(db, "owner", "1")
+        gw = SimpleNamespace(db=db, remote=None)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(cli.reconnect(installation, gw, True), 5)
+        authenticate.assert_awaited_once()
+        assert client.connect.await_count == 3
+        assert gw.remote is None

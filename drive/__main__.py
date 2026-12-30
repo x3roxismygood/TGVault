@@ -14,7 +14,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
 from .catalog import DB_NAME, meta, open_db, set_meta, sync
-from .telegram import AUTH_ERRORS, WAITS, connect, worker
+from .telegram import AUTH_ERRORS, WAITS, LoginRequired, connect, worker
 from .tgvault import credentials, listen_address, running, setup
 
 
@@ -41,21 +41,28 @@ def status(root):
 
 async def reconnect(root, gw, start):
     delay = 2
+    action = "login" if start and not meta(gw.db, "owner") else "serve"
     while True:
         wait = int(meta(gw.db, "wait_until", 0)) - time.time()
         if wait > 0:
             print(f"Telegram en pausa durante {int(wait) + 1} segundos", flush=True)
             await asyncio.sleep(wait)
             continue
-        action = "login" if start and not meta(gw.db, "owner") else "serve"
         try:
             async with connect(root, gw.db, action, False) as remote:
+                action = "serve"
                 gw.remote = remote
                 delay = 2
                 try:
                     await worker(gw)
                 finally:
                     gw.remote = None
+        except LoginRequired as exc:
+            if start and action == "serve":
+                action = "login"
+                continue
+            print(f"{exc}. Detén el servidor antes de vincular Telegram.", flush=True)
+            return
         except (ValueError, EOFError, *AUTH_ERRORS) as exc:
             print(
                 f"Telegram sin vincular ({type(exc).__name__}). Detén el servidor y ejecuta login.",
