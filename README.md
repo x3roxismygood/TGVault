@@ -228,6 +228,8 @@ Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin 
 
 Quien obtenga esa copia podría acceder a tu cuenta de Telegram. No la compartas.
 
+En Windows, `umask` no limita las ACL de NTFS. Antes de vincular Telegram, revisa **Propiedades → Seguridad → Opciones avanzadas** de `TD_HOME` y los permisos heredados. Limita la lectura y escritura a la cuenta que ejecuta TGVault y a los administradores necesarios. Comprueba también `instance/telegram.json`, `instance/master.key`, `instance/telegram.session` y las copias con [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) o desde el Explorador.
+
 ## Problemas conocidos
 
 > [!CAUTION]
