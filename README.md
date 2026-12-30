@@ -265,6 +265,8 @@ Las contribuciones son bienvenidas mediante [issues](https://github.com/x3roxism
 
 ## Licencias y créditos
 
+La licencia del código propio está pendiente de decisión. Los componentes de terceros mantienen sus licencias.
+
 - Interfaz web de [Cloudreve](https://github.com/cloudreve/cloudreve) 4.20.0, bajo [GPL v3](vendor/cloudreve-ui/LICENSE). Consulta sus [créditos y código fuente](vendor/cloudreve-ui/README.md).
 - Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE).
 
