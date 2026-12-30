@@ -663,7 +663,7 @@ class UI:
         elif name == "sw.js":
             content = self.worker
         else:
-            content = self.assets.read(name)
+            content = await asyncio.to_thread(self.assets.read, name)
         mime = (
             "text/javascript"
             if name.endswith((".js", ".mjs"))
@@ -703,3 +703,4 @@ async def running(root, db, remote):
             yield ui.site, gw
         finally:
             await runner.cleanup()
+            gw.clear_cache()

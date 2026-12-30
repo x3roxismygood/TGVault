@@ -55,6 +55,13 @@ class Gateway:
         self.spool.mkdir(exist_ok=True)
         self.cipher = AESGCM((root / "master.key").read_bytes())
         self.slots = asyncio.Semaphore(2)
+        self.cached = None
+        self.expiry = None
+
+    def clear_cache(self):
+        if self.expiry:
+            self.expiry.cancel()
+        self.cached = self.expiry = None
 
     def abort(self, key, uid):
         if self.db.execute(
@@ -63,6 +70,8 @@ class Gateway:
             self.db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
 
     def retire(self, key):
+        if self.cached and self.cached[0][0] == key:
+            self.clear_cache()
         self.db.execute(
             """INSERT OR IGNORE INTO td_retired
             SELECT message,document,unixepoch() FROM td_parts
@@ -163,9 +172,37 @@ class Gateway:
                             "SELECT * FROM td_parts WHERE key=? AND num=?",
                             (key, part["num"]),
                         ).fetchone()
-                if payload is None:
-                    payload = await self.remote.download(part)
-                yield self.decrypt(part, payload)[a:b]
+                if payload is not None:
+                    yield self.decrypt(part, payload)[a:b]
+                    continue
+                identity = (
+                    key,
+                    part["num"],
+                    part["message"],
+                    part["document"],
+                    part["digest"],
+                )
+                partial = a > 0 or b < part["size"]
+                if partial and self.cached and self.cached[0] == identity:
+                    yield self.cached[1][a:b]
+                    continue
+                if self.remote is None:
+                    raise OSError("Telegram sin conexión")
+                payload = await self.remote.download(part)
+                plain = self.decrypt(part, payload)
+                if (
+                    partial
+                    and self.db.execute(
+                        "SELECT 1 FROM td_objects WHERE key=?", (key,)
+                    ).fetchone()
+                ):
+                    self.clear_cache()
+                    self.cached = (identity, plain)
+                    self.expiry = asyncio.get_running_loop().call_later(
+                        15, self.clear_cache
+                    )
+                yield plain[a:b]
+                del plain, payload
 
     async def read(self, req, key, extra_headers=None):
         obj = self.db.execute("SELECT * FROM td_objects WHERE key=?", (key,)).fetchone()

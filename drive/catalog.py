@@ -176,6 +176,8 @@ def mapped(db):
         )
     db.execute("INSERT INTO td_map(item,display_name) VALUES('0','')")
     folders = {ROOT}
+    labels = set()
+    counters = {}
     pending = list(
         db.execute("SELECT * FROM FSitems WHERE Id NOT IN ('-1','0') ORDER BY Id")
     )
@@ -191,7 +193,14 @@ def mapped(db):
                 re.sub(r"[/\\\x00-\x1f]", "_", row["Name"] or "").strip(" .")
                 or "Sin nombre"
             )
-            label = unique(db, parent, base, folder=row["IsFolder"])
+            identity = (parent, base, row["IsFolder"])
+            index = counters.get(identity, 1)
+            label = numbered(base, row["IsFolder"], index)
+            while (parent, label) in labels:
+                index += 1
+                label = numbered(base, row["IsFolder"], index)
+            counters[identity] = index + 1
+            labels.add((parent, label))
             if parent != row["ParentId"]:
                 db.execute("UPDATE FSitems SET ParentId=? WHERE Id=?", (parent, item))
             key = None

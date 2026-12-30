@@ -102,15 +102,19 @@ def resolve(db, uri, *, parent=False, create_dirs=False):
     return item
 
 
-def uri_for(db, item, scheme="cloudreve"):
-    names = []
-    while item not in (ROOT, TRASH):
-        row = node(db, item)
-        names.append(quote(row["label"], safe=""))
+def uri_for(db, item, scheme="cloudreve", *, known=None, paths=None):
+    if paths is None:
+        paths = {ROOT: f"{scheme}://my/", TRASH: f"{scheme}://trash/"}
+    trail = []
+    while item not in paths:
+        row = known[item] if known is not None else node(db, item)
+        trail.append(row)
         item = row["ParentId"]
-    return (f"{scheme}://my/" if item == ROOT else f"{scheme}://trash/") + "/".join(
-        reversed(names)
-    )
+    path = paths[item]
+    for row in reversed(trail):
+        path = path.rstrip("/") + "/" + quote(row["label"], safe="")
+        paths[row["Id"]] = path
+    return path
 
 
 def live_folder(db, item):
@@ -129,7 +133,7 @@ def live_folder(db, item):
     return True
 
 
-def describe(db, item, extended=False, *, scheme="cloudreve"):
+def describe(db, item, extended=False, *, scheme="cloudreve", known=None, paths=None):
     if item == TRASH:
         return {
             "id": TRASH,
@@ -141,8 +145,8 @@ def describe(db, item, extended=False, *, scheme="cloudreve"):
             "created_at": timestamp(0),
             "updated_at": timestamp(0),
         }
-    row = node(db, item)
-    uri = uri_for(db, item, scheme)
+    row = known[item] if known is not None else node(db, item)
+    uri = uri_for(db, item, scheme, known=known, paths=paths)
     attrs = json.loads(row["attrs"] or "{}")
     if row["old_name"]:
         parent = row["old_parent"]
@@ -184,14 +188,14 @@ def describe(db, item, extended=False, *, scheme="cloudreve"):
     return result
 
 
+TREE = """WITH RECURSIVE tree(id) AS (
+    SELECT Id FROM FSitems WHERE ParentId=?
+    UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
+    ) """
+
+
 def descendants(db, item):
-    return db.execute(
-        """WITH RECURSIVE tree(id) AS (
-        SELECT Id FROM FSitems WHERE ParentId=?
-        UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
-        ) SELECT id FROM tree""",
-        (item,),
-    ).fetchall()
+    return db.execute(TREE + "SELECT id FROM tree", (item,)).fetchall()
 
 
 def matches(row, query):
@@ -232,11 +236,13 @@ def listing(db, params):
     uri = params.get("uri", "cloudreve://my/")
     folder = resolve(db, uri)
     query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
-    if query:
-        rows = [node(db, i) for (i,) in descendants(db, folder)]
-        rows = [r for r in rows if matches(r, query)]
-    else:
-        rows = db.execute(NODES + "WHERE f.ParentId=?", (folder,)).fetchall()
+    sql = (
+        TREE + NODES + "JOIN tree ON tree.id=f.Id"
+        if query
+        else NODES + "WHERE f.ParentId=?"
+    )
+    known = {r["Id"]: r for r in db.execute(sql, (folder,))}
+    rows = [r for r in known.values() if not query or matches(r, query)]
     order = {
         "name": "label",
         "size": "Size",
@@ -253,9 +259,10 @@ def listing(db, params):
     limit = min(1000, max(1, int(params.get("page_size") or 100)))
     scheme = client_scheme(uri)
     parent = describe(db, folder, scheme=scheme)
+    paths = {folder: parent["path"]}
     return {
         "files": [
-            describe(db, r["Id"], scheme=scheme)
+            describe(db, r["Id"], scheme=scheme, known=known, paths=paths)
             for r in rows[page * limit : (page + 1) * limit]
         ],
         "parent": parent,
