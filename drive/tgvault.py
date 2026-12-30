@@ -551,17 +551,16 @@ class UI:
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
         }
-        async with self.gw.slots:
-            token = protected(self.db, key)
-            if token:
-                if req.headers.get("X-TGV-Sealed") != "1":
-                    raise web.HTTPForbidden(
-                        text="Abre TGVault y desbloquea tu clave en Preferencias."
-                    )
-                headers["X-TGV-Context"] = token
-            if req.method == "GET":
-                self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
-            return await self.gw.read(req, key, headers)
+        token = protected(self.db, key)
+        if token:
+            if req.headers.get("X-TGV-Sealed") != "1":
+                raise web.HTTPForbidden(
+                    text="Abre TGVault y desbloquea tu clave en Preferencias."
+                )
+            headers["X-TGV-Context"] = token
+        if req.method == "GET":
+            self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
+        return await self.gw.read(req, key, headers)
 
     async def static(self, req):
         name = req.match_info["name"]

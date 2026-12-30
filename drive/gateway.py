@@ -7,6 +7,7 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import aclosing
 
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -147,8 +148,9 @@ class Gateway:
             if a >= b:
                 continue
             if part["legacy"]:
-                async for data in self.remote.legacy(part, a, b):
-                    yield data
+                async with aclosing(self.remote.legacy(part, a, b)) as stream:
+                    async for data in stream:
+                        yield data
             else:
                 payload = None
                 if part["local"]:
@@ -186,11 +188,16 @@ class Gateway:
             return res
         remaining = end - start
         try:
-            async for data in self.chunks(key, start, end):
-                if not res.prepared:
-                    await res.prepare(req)
-                await res.write(data)
-                remaining -= len(data)
+            async with aclosing(self.chunks(key, start, end)) as chunks:
+                while remaining:
+                    async with self.slots:
+                        data = await anext(chunks, None)
+                    if not data:
+                        break
+                    if not res.prepared:
+                        await res.prepare(req)
+                    await res.write(data)
+                    remaining -= len(data)
             if remaining:
                 raise OSError("Descarga truncada")
         except Exception as exc:

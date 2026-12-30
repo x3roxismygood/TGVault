@@ -165,3 +165,60 @@ async def test_wrong_chat_and_wrong_size(db):
     client.get_messages.return_value.chat_id = 15
     with pytest.raises(IOError):
         await service.resolve({"message": 8, "legacy": True, "size": 5})
+
+
+@pytest.mark.asyncio
+async def test_paused_legacy_releases_telegram(db):
+    from contextlib import asynccontextmanager
+
+    async def data():
+        yield b"abc"
+        yield b"def"
+
+    @asynccontextmanager
+    async def stream(*args, **kwargs):
+        yield data()
+
+    remote = Telegram(SimpleNamespace(iter_download=stream), 1, db)
+    remote.resolve = AsyncMock(return_value=SimpleNamespace(media=1))
+    chunks = remote.legacy({}, 1, 5)
+    try:
+        assert await anext(chunks) == b"bc"
+        assert not remote.lock.locked()
+        assert await anext(chunks) == b"de"
+    finally:
+        await chunks.aclose()
+
+
+@pytest.mark.asyncio
+async def test_paused_write_leaves_slots_available(db, tmp_path, monkeypatch):
+    from drive.catalog import create
+    from drive.tgvault import UI
+    import asyncio
+
+    configure(db, "http://localhost")
+    gw = Gateway(tmp_path, db, None)
+    await gw.put("data/a", None, 1, b"a")
+    item = create(db, "0", "a", "data/a", 1)["Id"]
+    db.execute("INSERT INTO td_sessions VALUES('a','b',0,unixepoch()+60,'s')")
+    request = SimpleNamespace(match_info={"token": "t"}, headers={}, method="GET")
+    ui = SimpleNamespace(
+        gw=gw, db=db, links={"t": (time.time() + 30, item, "data/a", False, "s")}
+    )
+    paused = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(response, chunk):
+        paused.set()
+        await release.wait()
+
+    monkeypatch.setattr(web.StreamResponse, "prepare", AsyncMock())
+    monkeypatch.setattr(web.StreamResponse, "write", write)
+    task = asyncio.create_task(UI.download(ui, request))
+    try:
+        await asyncio.wait_for(paused.wait(), 2)
+        async with gw.slots:
+            assert not gw.slots.locked()
+    finally:
+        release.set()
+        await task

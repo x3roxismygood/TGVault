@@ -217,17 +217,19 @@ class Telegram:
     async def legacy(self, part, start, end):
         async with self.transfer():
             msg = await self.resolve(part)
-            block = 512 * 1024
-            offset = start // block * block
-            async with self.client.iter_download(
-                msg.media, offset=offset, request_size=block
-            ) as stream:
-                async for data in stream:
-                    yield bytes(data[max(0, start - offset) : end - offset])
-                    offset += len(data)
-                    if offset >= end:
-                        return
-            raise OSError("Documento incompleto")
+        block = 512 * 1024
+        offset = start // block * block
+        async with self.client.iter_download(
+            msg.media, offset=offset, request_size=block
+        ) as stream:
+            iterator = aiter(stream)
+            while offset < end:
+                async with self.transfer():
+                    data = await anext(iterator, None)
+                if not data:
+                    raise OSError("Documento incompleto")
+                yield bytes(data[max(0, start - offset) : end - offset])
+                offset += len(data)
 
     async def purge(self):
         rows = self.db.execute(
