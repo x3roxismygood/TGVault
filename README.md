@@ -5,7 +5,7 @@
   <img src="Design/horizontal-transparente-para-fondo-claro.svg" width="340" alt="TGVault">
 </picture>
 
-**Tu gestor de archivos personal, con Telegram como almacenamiento.**
+Gestor de archivos personal que utiliza Telegram como almacenamiento.
 
 [![Test](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml/badge.svg)](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
@@ -22,9 +22,9 @@
 [![Release](https://img.shields.io/github/v/release/x3roxismygood/TGVault)](https://github.com/x3roxismygood/TGVault/releases/latest)
 -->
 
-[Inicio rápido](#-inicio-rápido) ·
-[Cifrado](#-cifrado) ·
-[Configuración](#%EF%B8%8F-configuración) ·
+[Inicio rápido](#inicio-rápido) ·
+[Cifrado](#cifrado) ·
+[Configuración](#configuración) ·
 [Reportar un fallo](https://github.com/x3roxismygood/TGVault/issues/new)
 
 </div>
@@ -36,32 +36,32 @@
 > [!WARNING]
 > TGVault no sustituye a una copia de seguridad. Telegram puede restringir cuentas, cambiar límites o dejar de servir mensajes. Guarda siempre otra copia de lo importante.
 
-## 📋 Índice
+## Índice
 
-- [Características](#-características)
-- [Cómo funciona](#-cómo-funciona)
-- [Inicio rápido](#-inicio-rápido)
-- [Comandos](#-comandos)
-- [Configuración](#%EF%B8%8F-configuración)
-- [Cifrado](#-cifrado)
-- [Importar desde T-Drive](#-importar-desde-t-drive)
-- [Copias de seguridad](#-copias-de-seguridad)
-- [Problemas conocidos](#-problemas-conocidos)
-- [Desarrollo](#-desarrollo)
-- [Licencias y créditos](#-licencias-y-créditos)
+- [Características](#características)
+- [Cómo funciona](#cómo-funciona)
+- [Inicio rápido](#inicio-rápido)
+- [Comandos](#comandos)
+- [Configuración](#configuración)
+- [Cifrado](#cifrado)
+- [Importar desde T-Drive](#importar-desde-t-drive)
+- [Copias de seguridad](#copias-de-seguridad)
+- [Problemas conocidos](#problemas-conocidos)
+- [Desarrollo](#desarrollo)
+- [Licencias y créditos](#licencias-y-créditos)
 
-## ✨ Características
+## Características
 
-- 🗂️ **Explorador web** con carpetas, búsqueda, vista previa, copia, movimiento, renombrado y papelera.
-- ☁️ **Almacenamiento en Telegram**, dentro de los *Mensajes guardados* de tu cuenta.
-- 🔒 **Cifrado AES-256-GCM** de los bloques nuevos, con cifrado privado opcional en el navegador.
-- 🔁 **Cola persistente** que reanuda los envíos pendientes tras un reinicio.
-- 📦 **Subidas por bloques** de 32 MiB, hasta 312,5 GiB por archivo según el diseño del adaptador.
-- 🐳 **Windows y Docker**, con la interfaz web ya incluida.
+- Explorador web con carpetas, búsqueda, vista previa, copia, movimiento, renombrado y papelera.
+- Almacenamiento en los *Mensajes guardados* de tu cuenta de Telegram.
+- Cifrado AES-256-GCM de los bloques nuevos, con cifrado privado opcional en el navegador.
+- Cola persistente que reanuda los envíos pendientes tras un reinicio.
+- Subidas por bloques de 32 MiB, hasta 312,5 GiB por archivo según el diseño del adaptador.
+- Ejecución en Windows y Docker, con la interfaz web incluida.
 
-TGVault está pensado para **una sola cuenta personal**. No ofrece multiusuario, enlaces públicos, WebDAV ni tareas remotas, aunque algunos menús heredados de Cloudreve los mencionen.
+TGVault está pensado para una sola cuenta personal. No ofrece multiusuario, enlaces públicos, WebDAV ni tareas remotas, aunque algunos menús heredados de Cloudreve los mencionen.
 
-## 🧩 Cómo funciona
+## Cómo funciona
 
 ```mermaid
 flowchart LR
@@ -71,15 +71,14 @@ flowchart LR
     D -->|API de Telegram| E[Mensajes guardados]
 ```
 
-> [!IMPORTANT]
-> Una subida aceptada solo significa que está en la cola local. Usa `status` para confirmar que Telegram ha recibido todos los bloques.
+Una subida aceptada solo significa que está en la cola local. Usa `status` para confirmar que Telegram ha recibido todos los bloques.
 
-## 🚀 Inicio rápido
+## Inicio rápido
 
 ### Requisitos
 
 - Una cuenta de Telegram.
-- Un **API ID** y un **API hash** de [my.telegram.org](https://my.telegram.org) ([guía oficial](https://core.telegram.org/api/obtaining_api_id)).
+- Un API ID y un API hash de [my.telegram.org](https://my.telegram.org) ([guía oficial](https://core.telegram.org/api/obtaining_api_id)).
 - Python 3.11 de 64 bits, o Docker con Compose.
 - Espacio libre en disco para la cola de subida.
 
@@ -97,7 +96,7 @@ También puedes [descargar el ZIP](https://github.com/x3roxismygood/TGVault/arch
 1. Haz doble clic en `TGVault.cmd`. La primera vez instala las dependencias.
 2. Crea el administrador web con un correo y una contraseña de al menos 12 caracteres.
 3. Introduce tu API ID, API hash, teléfono y código de Telegram (y la contraseña 2FA si la usas).
-4. Cuando veas **«TGVault activo»**, abre <http://127.0.0.1:5212>.
+4. Cuando veas «TGVault activo», abre <http://127.0.0.1:5212>.
 
 Para detenerlo, pulsa `Ctrl+C`.
 
@@ -136,7 +135,7 @@ python -m drive serve
 
 </details>
 
-## 🧰 Comandos
+## Comandos
 
 | Comando | Descripción |
 |---|---|
@@ -160,10 +159,9 @@ Cómo ejecutarlos:
 
 Salvo `status`, detén el servidor antes de usar estos comandos de gestión.
 
-> [!CAUTION]
-> `purge` es irreversible. No incluye los mensajes heredados de T-Drive.
+`purge` es irreversible. No incluye los mensajes heredados de T-Drive.
 
-## ⚙️ Configuración
+## Configuración
 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
@@ -178,13 +176,13 @@ Accede siempre con la misma dirección configurada en `TD_SITE`.
 
 1. Coloca un proxy inverso HTTPS en el mismo servidor.
 2. Define `TD_SITE=https://drive.ejemplo.org` antes de `init`. En una instalación existente, usa `web-setup --site`.
-3. Permite en el proxy cuerpos de al menos **33 MiB** y ajusta los tiempos de espera.
+3. Permite en el proxy cuerpos de al menos 33 MiB y ajusta los tiempos de espera.
 
 No expongas TGVault a Internet por HTTP sin cifrar.
 
 </details>
 
-## 🔐 Cifrado
+## Cifrado
 
 | Modo | Dónde se cifra | Quién puede leer el contenido |
 |---|---|---|
@@ -199,7 +197,7 @@ Para activar el modo privado:
 4. Pulsa **Activar para nuevas subidas**.
 
 > [!CAUTION]
-> Si pierdes la clave o la frase, **no podrás recuperar los archivos privados**.
+> Si pierdes la clave o la frase, no podrás recuperar los archivos privados.
 
 Ten en cuenta que:
 
@@ -207,9 +205,9 @@ Ten en cuenta que:
 - Solo se cifran las escrituras nuevas. Para proteger un archivo anterior, vuelve a subirlo.
 - Necesitas HTTPS o localhost y mantener la pestaña abierta durante la transferencia.
 - Un servidor comprometido podría servir JavaScript alterado.
-- El formato **no ha pasado una auditoría independiente**.
+- El formato no ha pasado una auditoría independiente.
 
-## 📥 Importar desde T-Drive
+## Importar desde T-Drive
 
 Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la misma cuenta de Telegram.
 
@@ -222,19 +220,19 @@ docker compose run --rm -v "${PWD}/T-Drive_FileSystem.db:/import.db:ro" drive in
 
 El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
 
-## 💾 Copias de seguridad
+## Copias de seguridad
 
-Detén el servicio y guarda **cifrada** la carpeta `state` completa (o el volumen `store` en Docker). Contiene el índice, la cola, las claves y la sesión de Telegram.
+Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene el índice, la cola, las claves y la sesión de Telegram.
 
 Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin ejecutar `init`.
 
-> [!IMPORTANT]
-> Quien obtenga esa copia podría acceder a tu cuenta de Telegram. No la compartas.
+Quien obtenga esa copia podría acceder a tu cuenta de Telegram. No la compartas.
 
-## 🐞 Problemas conocidos
+## Problemas conocidos
 
 > [!CAUTION]
-> **Riesgo de pérdida de datos en la papelera**
+> Riesgo de pérdida de datos en la papelera:
+>
 > - No saques elementos de la papelera con «Mover»: usa **Restaurar**.
 > - Si la carpeta original está en la papelera, restaura primero la carpeta.
 > - Revisa el contenido antes de vaciarla.
@@ -245,7 +243,7 @@ Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin 
 - Si aparece `Invalid tgvault uri`, abre `/api/ui/refresh` en tu dirección de TGVault.
 - No borres `state/drive.lock` ni los documentos `.td` de Telegram.
 
-## 🛠️ Desarrollo
+## Desarrollo
 
 ```sh
 python -m pip install -r requirements.txt pytest pytest-asyncio
@@ -263,7 +261,7 @@ yarn build
 
 Las contribuciones son bienvenidas mediante [issues](https://github.com/x3roxismygood/TGVault/issues) y pull requests. No incluyas claves, sesiones ni bases de datos reales.
 
-## 📄 Licencias y créditos
+## Licencias y créditos
 
 - Interfaz web de [Cloudreve](https://github.com/cloudreve/cloudreve) 4.20.0, bajo [GPL v3](vendor/cloudreve-ui/LICENSE). Consulta sus [créditos y código fuente](vendor/cloudreve-ui/README.md).
 - Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE).
