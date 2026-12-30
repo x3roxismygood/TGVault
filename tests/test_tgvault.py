@@ -45,7 +45,15 @@ async def test_bundled_ui(tmp_path, monkeypatch):
         remote = MemoryRemote()
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
+                assert res.headers["X-Frame-Options"] == "DENY"
+                assert (
+                    "frame-ancestors 'none'" in res.headers["Content-Security-Policy"]
+                )
+                assert res.headers["Referrer-Policy"] == "no-referrer"
+                assert res.headers["X-Content-Type-Options"] == "nosniff"
+                assert "'sha256-" in res.headers["Content-Security-Policy"]
                 html = await res.text()
+                assert 'media="print" onload=' not in html
                 assert res.status == 200 and "<title>TGVault</title>" in html
                 assert "TGVault es un proyecto independiente" in html
                 assert 'customElements.define("tgvault-sidebar"' in html
@@ -80,6 +88,7 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                 assert "localStorage" not in recovery
             async with client.get(site + "/manifest.json") as res:
                 manifest = await res.json()
+                assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert manifest["short_name"] == manifest["name"] == "TGVault"
                 assert manifest["theme_color"] == "#171A1F"
                 assert "API de Telegram" in manifest["description"]

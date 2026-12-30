@@ -1,6 +1,7 @@
 """Serve Cloudreve's original frontend and implement its API for TGVault."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -179,6 +180,23 @@ class UI:
             "pwa_medium_icon": "/brand/192.png",
         }.items():
             self.index = self.index.replace(("{" + key + "}").encode(), value.encode())
+        # Cargar las hojas directamente evita los dos manejadores onload en línea.
+        self.index = self.index.replace(
+            b''' media="print" onload="this.media='all'"''', b""
+        )
+        hashes = [
+            "'sha256-"
+            + base64.b64encode(
+                hashlib.sha256(script.replace(b"\r\n", b"\n")).digest()
+            ).decode()
+            + "'"
+            for script in re.findall(rb"<script>(.*?)</script>", self.index, re.DOTALL)
+        ]
+        self.policy = (
+            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; "
+            "form-action 'self'; worker-src 'self' blob:; script-src 'self' "
+            + " ".join(hashes)
+        )
         # Workbox must cache the rendered page, not reuse the original ZIP's
         # revision across changes to siteScript. Keep every other entry intact.
         revision = hashlib.sha256(self.index).hexdigest().encode()
@@ -194,6 +212,13 @@ class UI:
         )
         if not meta(self.db, "password"):
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
+
+    async def security_headers(self, request, response):
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if response.content_type == "text/html":
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Content-Security-Policy", self.policy)
 
     def user(self):
         email = meta(self.db, "email")
@@ -634,6 +659,7 @@ async def running(root, db, remote):
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(client_max_size=BLOCK + OVERHEAD + 1)
+        app.on_response_prepare.append(ui.security_headers)
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
