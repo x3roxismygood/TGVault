@@ -363,8 +363,13 @@ def change(gw, op, body):
             scheme=client_scheme(body["uri"]),
         )
     if op == "DELETE file/trash":
-        for (item,) in db.execute("SELECT item FROM td_trash").fetchall():
+        # El árbol real decide qué se elimina. Cada raíz incluye a sus descendientes.
+        roots = db.execute(
+            "SELECT Id FROM FSitems WHERE ParentId=?", (TRASH,)
+        ).fetchall()
+        for (item,) in roots:
             erase(gw, item)
+        db.execute("DELETE FROM td_trash")
         return
     if op == "DELETE file/upload":
         result = db.execute(
@@ -386,17 +391,17 @@ def change(gw, op, body):
             raise ValueError("Carpeta protegida")
         row = node(db, item)
         if op == "DELETE file":
-            if body.get("skip_soft_delete") or row["removed"]:
+            if body.get("skip_soft_delete") or parts(uri)[0] == TRASH:
                 erase(gw, item)
             else:
                 db.execute(
-                    "INSERT INTO td_trash VALUES(?,?,?,unixepoch())",
+                    "INSERT OR REPLACE INTO td_trash VALUES(?,?,?,unixepoch())",
                     (item, row["ParentId"], row["label"]),
                 )
                 move(db, row, TRASH, unique(db, TRASH, row["label"]))
         elif op == "POST file/restore":
             target = row["old_parent"]
-            if not row["removed"]:
+            if parts(uri)[0] != TRASH or not row["removed"]:
                 raise ValueError("No está en la papelera")
             if not live_folder(db, target):
                 target = ROOT

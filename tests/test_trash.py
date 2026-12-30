@@ -48,3 +48,24 @@ def test_restore_checks_the_whole_path(gw, nested):
     change(gw, "POST file/restore", {"uris": [BIN + "C"]})
     change(gw, "DELETE file/trash", {})
     assert resolve(gw.db, HOME + "C") == item
+
+
+def test_empty_ignores_stale_live_and_missing_items(gw):
+    item = resolve(gw.db, HOME + "P")
+    gw.db.executemany(
+        "INSERT INTO td_trash VALUES(?, '0', 'P', 1)", [(item,), ("missing",)]
+    )
+    change(gw, "DELETE file/trash", {})
+    assert resolve(gw.db, HOME + "P") == item
+    assert not gw.db.execute("SELECT 1 FROM td_trash").fetchone()
+
+
+def test_empty_nested_trash_only_once(gw):
+    p = resolve(gw.db, HOME + "P")
+    child = create(gw.db, p, "C")["Id"]
+    change(gw, "DELETE file", {"uris": [HOME + "P"]})
+    gw.db.execute("INSERT INTO td_trash VALUES(?,?, 'C', 1)", (child, p))
+    change(gw, "DELETE file/trash", {})
+    assert not gw.db.execute(
+        "SELECT 1 FROM FSitems WHERE Id IN (?,?)", (p, child)
+    ).fetchone()
