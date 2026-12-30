@@ -86,6 +86,11 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch):
                 assert res.status == 206
                 assert res.headers["X-TGV-Context"] == token
                 assert await res.read() == frame[:6]
+            with db:
+                db.execute("UPDATE td_sessions SET expires=0")
+            assert (await client.get(site + url, headers=sealed)).status == 404
+            with db:
+                db.execute("UPDATE td_sessions SET expires=unixepoch()+5000")
             assert (
                 await api("PUT", "file/content", params={"uri": uri}, data=b"edit")
             )["code"] == 400

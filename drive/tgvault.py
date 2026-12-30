@@ -214,15 +214,27 @@ class UI:
             "disable_view_sync": True,
         }
 
-    def session(self):
+    def session(self, previous=None):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         now = int(time.time())
         with self.db:
             self.db.execute("DELETE FROM td_sessions WHERE expires<=unixepoch()")
-            self.db.execute(
-                "INSERT INTO td_sessions VALUES(?,?,?,?)",
-                (sha(access.encode()), sha(refresh.encode()), now + 1800, now + 604800),
+            values = (
+                sha(access.encode()),
+                sha(refresh.encode()),
+                now + 1800,
+                now + 604800,
             )
+            if previous is None:
+                self.db.execute(
+                    "INSERT INTO td_sessions(access,refresh,deadline,expires,sid) VALUES(?,?,?,?,?)",
+                    (*values, uuid.uuid4().hex),
+                )
+            elif not self.db.execute(
+                "UPDATE td_sessions SET access=?,refresh=?,deadline=?,expires=? WHERE refresh=? AND expires>unixepoch()",
+                (*values, previous),
+            ).rowcount:
+                return None
         return {
             "access_token": access,
             "refresh_token": refresh,
@@ -236,7 +248,7 @@ class UI:
         key = req.headers.get("Authorization", "")
         access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
         auth = self.db.execute(
-            "SELECT 1 FROM td_sessions WHERE access=? AND deadline>unixepoch()",
+            "SELECT sid FROM td_sessions WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
             (access,),
         ).fetchone()
         try:
@@ -304,6 +316,11 @@ class UI:
                         self.failures.clear()
                         return reply({"user": self.user(), "token": self.session()})
                 refresh = sha(data["refresh_token"].encode())
+                if req.method == "POST":
+                    token = self.session(refresh)
+                    return (
+                        reply(token) if token else reply(None, 401, "Sesión caducada")
+                    )
                 with self.db:
                     valid = self.db.execute(
                         "DELETE FROM td_sessions WHERE refresh=? AND expires>unixepoch()",
@@ -311,10 +328,10 @@ class UI:
                     ).rowcount
                 if not valid:
                     return reply(None, 401, "Sesión caducada")
-                return reply(self.session() if req.method == "POST" else "")
+                return reply("")
             if not auth:
                 return reply(None, 401, "Inicia sesión")
-            result = reply(await self.files(req, op, access))
+            result = reply(await self.files(req, op, auth[0]))
             if op == "GET user/setting":
                 self.privacy.authorize(result, access, self.site.startswith("https://"))
             return result
@@ -333,7 +350,7 @@ class UI:
             )
             return reply(None, 400, message)
 
-    async def files(self, req, op, access):
+    async def files(self, req, op, sid):
         db = self.db
         if op == "GET user/me" or op == "GET user/info/owner":
             return self.user()
@@ -440,7 +457,7 @@ class UI:
                     item,
                     row["source"],
                     bool(data.get("download")),
-                    access,
+                    sid,
                 )
                 # Private links must stay under this tab's service worker.
                 base = (
@@ -505,7 +522,7 @@ class UI:
         link = self.links.get(req.match_info["token"])
         if not link or link[0] <= time.time():
             raise web.HTTPGone()
-        _, item, key, download, access = link
+        _, item, key, download, sid = link
         row = self.db.execute(
             "SELECT Name FROM FSitems f JOIN td_map m ON m.item=f.Id WHERE m.item=? AND m.source=?",
             (item, key),
@@ -513,7 +530,7 @@ class UI:
         if (
             not row
             or not self.db.execute(
-                "SELECT 1 FROM td_sessions WHERE access=?", (access,)
+                "SELECT 1 FROM td_sessions WHERE sid=? AND expires>unixepoch()", (sid,)
             ).fetchone()
         ):
             raise web.HTTPNotFound()
@@ -542,10 +559,8 @@ class UI:
                         text="Abre TGVault y desbloquea tu clave en Preferencias."
                     )
                 headers["X-TGV-Context"] = token
-                # Each browser range is a separate authenticated block request.
-                # Keep the link alive during long transfers, with an idle timeout.
-                if req.method == "GET":
-                    self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
+            if req.method == "GET":
+                self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
             return await self.gw.read(req, key, headers)
 
     async def static(self, req):

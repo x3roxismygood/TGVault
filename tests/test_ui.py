@@ -4,6 +4,7 @@ import secrets
 import tarfile
 import zipfile
 from contextlib import closing
+from urllib.parse import urljoin
 
 import pytest
 from aiohttp import ClientSession
@@ -113,9 +114,19 @@ async def test_rotate_and_logout(tmp_path, monkeypatch):
             token = login["data"]["token"]
             c.headers["Authorization"] = "Bearer " + token["access_token"]
             assert (await request("GET", "user/me"))["code"] == 0
+            uri = "cloudreve://my/video"
+            await request("POST", "file/create", json={"type": "file", "uri": uri})
+            links = await request("POST", "file/url", json={"uris": [uri]})
+            link = urljoin(site, links["data"]["urls"][0]["url"])
+            assert (await c.get(link)).status == 200
+            db.execute("UPDATE td_sessions SET expires=0")
+            assert (await c.get(link)).status == 404
+            db.execute("UPDATE td_sessions SET expires=unixepoch()+600,deadline=0")
+            assert (await c.get(link)).status == 200
             refresh = {"refresh_token": token["refresh_token"]}
             new = await request("POST", "session/token/refresh", json=refresh)
             assert new["code"] == 0
+            assert (await c.get(link)).status == 200
             assert (await request("GET", "user/me"))["code"] == 401
             assert (await request("POST", "session/token/refresh", json=refresh))[
                 "code"
@@ -128,6 +139,7 @@ async def test_rotate_and_logout(tmp_path, monkeypatch):
                 json={"refresh_token": new["data"]["refresh_token"]},
             )
             assert (await request("GET", "user/me"))["code"] == 401
+            assert (await c.get(link)).status == 404
 
 
 @pytest.mark.asyncio
@@ -169,3 +181,16 @@ async def test_existing_index_keeps_renames(tmp_path):
         db.execute("UPDATE FSitems SET Name='Nuevo nombre',ParentId='-1' WHERE Id='1'")
         credentials(db, "new@example.org", secrets.token_hex(20), "http://localhost")
         assert resolve(db, "cloudreve://my/Nuevo%20nombre") == "1"
+
+
+def test_session_upgrade(tmp_path):
+    import sqlite3
+    from drive.catalog import DB_NAME
+
+    with closing(sqlite3.connect(tmp_path / DB_NAME)) as db, db:
+        db.execute(
+            "CREATE TABLE td_sessions(access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER)"
+        )
+        db.execute("INSERT INTO td_sessions VALUES('a','b',100,200)")
+    with closing(open_db(tmp_path)) as db:
+        assert db.execute("SELECT sid FROM td_sessions WHERE access='a'").fetchone()[0]

@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS FSitems (
  Icon varchar, Type varchar, ThumbnailUrl varchar, RemoteId varchar, RemoteUniqueId varchar,
  Note varchar, SizeNormal varchar, DateNormal varchar, ExtentionNormal varchar);
 CREATE TABLE IF NOT EXISTS td_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS td_sessions (access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER);
+CREATE TABLE IF NOT EXISTS td_sessions (access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER,sid TEXT);
 CREATE TABLE IF NOT EXISTS td_map (
  file_id INTEGER PRIMARY KEY, item TEXT NOT NULL UNIQUE, source TEXT,
  original_name TEXT, display_name TEXT);
@@ -56,6 +56,11 @@ def open_db(root):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.executescript(SCHEMA)
+    with db:
+        if "sid" not in {r[1] for r in db.execute("PRAGMA table_info(td_sessions)")}:
+            db.execute("ALTER TABLE td_sessions ADD COLUMN sid TEXT")
+        db.execute("UPDATE td_sessions SET sid=hex(randomblob(16)) WHERE sid IS NULL")
+        db.execute("CREATE UNIQUE INDEX IF NOT EXISTS td_sid ON td_sessions(sid)")
     migrate_pins(db)
     return db
 
