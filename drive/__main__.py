@@ -15,7 +15,7 @@ from telethon import errors
 
 from .catalog import DB_NAME, meta, open_db, set_meta, sync
 from .telegram import AUTH_ERRORS, WAITS, connect, worker
-from .tgvault import credentials, running, setup
+from .tgvault import credentials, listen_address, running, setup
 
 
 def status(root):
@@ -103,10 +103,13 @@ async def serve(root, db, start):
 
 async def existing_server(root):
     """Only recognize a local server that matches this installation."""
-    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
-    if host not in ("127.0.0.1", "localhost", "0.0.0.0") or not port.isdecimal():
+    host, port = listen_address()
+    if host in ("::1", "::"):
+        address = f"http://[::1]:{port}"
+    elif host in ("127.0.0.1", "localhost", "0.0.0.0"):
+        address = f"http://127.0.0.1:{port}"
+    else:
         return None
-    address = f"http://127.0.0.1:{port}"
     try:
         async with ClientSession(timeout=ClientTimeout(total=2)) as client:
             async with client.get(

@@ -195,3 +195,47 @@ async def test_offline_queue_starts_before_connect(
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_ipv6_listener(installation, monkeypatch, unused_tcp_port):
+    import socket
+
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 no disponible")
+    with socket.socket(socket.AF_INET6) as sock:
+        try:
+            sock.bind(("::1", 0))
+        except OSError:
+            pytest.skip("Sin bucle local IPv6")
+    address = f"[::1]:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", address)
+    with closing(open_db(installation)) as db:
+        with db:
+            set_meta(db, "site", "http://" + address)
+        async with running(installation, db, None):
+            assert await cli.existing_server(installation) == (
+                "http://" + address,
+                True,
+            )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "::1:5212",
+        "[localhost]:80",
+        "[::1]:-1",
+        "localhost:",
+        ":123",
+        "host:65536",
+        "127.0.0.1:0",
+        "https://bad:80",
+    ],
+)
+def test_invalid_listener(monkeypatch, bad):
+    from drive.tgvault import listen_address
+
+    monkeypatch.setenv("TD_LISTEN", bad)
+    with pytest.raises(ValueError, match="TD_LISTEN"):
+        listen_address()

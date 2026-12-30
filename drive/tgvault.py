@@ -4,7 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
-from ipaddress import ip_address
+from ipaddress import IPv6Address, ip_address
 import json
 import mimetypes
 import os
@@ -681,10 +681,31 @@ class UI:
         )
 
 
+def listen_address():
+    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
+    try:
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ValueError
+        if host.startswith("[") and host.endswith("]"):
+            host = str(IPv6Address(host[1:-1]))
+        elif re.fullmatch(r"[0-9.]+", host):
+            host = str(ip_address(host))
+        elif not all(
+            re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            "TD_LISTEN debe indicar host y puerto de 1 a 65535, por ejemplo 127.0.0.1:5212 o [::1]:5212"
+        ) from None
+    return host, int(port)
+
+
 @asynccontextmanager
 async def running(root, db, remote):
     gw = Gateway(root, db, remote)
-    host, port = os.environ.get("TD_LISTEN", "127.0.0.1:5212").rsplit(":", 1)
+    host, port = listen_address()
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(client_max_size=BLOCK + OVERHEAD + 1)
@@ -699,7 +720,7 @@ async def running(root, db, remote):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
-            await web.TCPSite(runner, host, int(port)).start()
+            await web.TCPSite(runner, host, port).start()
             yield ui.site, gw
         finally:
             await runner.cleanup()
