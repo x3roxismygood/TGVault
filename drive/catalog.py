@@ -144,12 +144,20 @@ def child(db, parent, label):
     ).fetchone()
 
 
-def unique(db, parent, base):
-    name = base
-    i = 1
+def numbered(base, folder, index):
+    suffix = "" if folder else Path(base).suffix
+    stem = base.removesuffix(suffix)
+    number = "" if index == 1 else f" ({index})"
+    suffix = suffix[: 254 - len(number)]
+    return stem[: 255 - len(number) - len(suffix)] + number + suffix
+
+
+def unique(db, parent, base, *, folder=False):
+    index = 1
+    name = numbered(base, folder, index)
     while child(db, parent, name):
-        i += 1
-        name = f"{Path(base).stem} ({i}){Path(base).suffix}"
+        index += 1
+        name = numbered(base, folder, index)
     return name
 
 
@@ -183,7 +191,7 @@ def mapped(db):
                 re.sub(r"[/\\\x00-\x1f]", "_", row["Name"] or "").strip(" .")
                 or "Sin nombre"
             )
-            label = unique(db, parent, base)
+            label = unique(db, parent, base, folder=row["IsFolder"])
             if parent != row["ParentId"]:
                 db.execute("UPDATE FSitems SET ParentId=? WHERE Id=?", (parent, item))
             key = None

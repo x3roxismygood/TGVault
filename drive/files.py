@@ -380,7 +380,11 @@ def erase(gw, item):
 
 def duplicate(db, row, target):
     created = create(
-        db, target, unique(db, target, row["label"]), row["source"], row["Size"] or 0
+        db,
+        target,
+        unique(db, target, row["label"], folder=row["IsFolder"]),
+        row["source"],
+        row["Size"] or 0,
     )
     if row["IsFolder"]:
         for r in db.execute(NODES + "WHERE f.ParentId=?", (row["Id"],)).fetchall():
@@ -432,14 +436,24 @@ def change(gw, op, body):
                     "INSERT OR REPLACE INTO td_trash VALUES(?,?,?,unixepoch())",
                     (item, row["ParentId"], row["label"]),
                 )
-                move(db, row, TRASH, unique(db, TRASH, row["label"]))
+                move(
+                    db,
+                    row,
+                    TRASH,
+                    unique(db, TRASH, row["label"], folder=row["IsFolder"]),
+                )
         elif op == "POST file/restore":
             target = row["old_parent"]
             if parts(uri)[0] != TRASH or not row["removed"]:
                 raise ValueError("No está en la papelera")
             if not live_folder(db, target):
                 target = ROOT
-            move(db, row, target, unique(db, target, row["old_name"]))
+            move(
+                db,
+                row,
+                target,
+                unique(db, target, row["old_name"], folder=row["IsFolder"]),
+            )
             db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "POST file/move":
             if parts(body["dst"])[0] == TRASH:

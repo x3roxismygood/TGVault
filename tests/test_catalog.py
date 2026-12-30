@@ -30,3 +30,21 @@ def test_prefix_is_literal(tmp_path):
         db.execute("CREATE TABLE tdOther(id)")
         db.execute("CREATE TABLE FSitems(Id, ParentId, Name, MessageId, IsFolder)")
     copy_index(src, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "base,folder,expected",
+    [
+        ("x" * 251 + ".txt", False, "x" * 247 + " (2).txt"),
+        ("v.1", True, "v.1 (2)"),
+        ("a" * 300 + ".txt", False, "a" * 251 + ".txt"),
+    ],
+)
+def test_unique_for_files_and_folders(tmp_path, base, folder, expected):
+    from drive.catalog import configure, create, open_db, unique
+
+    with closing(open_db(tmp_path)) as db:
+        configure(db, "http://localhost")
+        if len(base) <= 255:
+            create(db, "0", base, None if folder else "key")
+        assert unique(db, "0", base, **({"folder": True} if folder else {})) == expected
