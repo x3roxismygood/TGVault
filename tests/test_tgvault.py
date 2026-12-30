@@ -143,7 +143,8 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                     "POST", "file/url", json={"uris": [uri], "download": True}
                 )
                 address = result["urls"][0]["url"]
-                assert address.startswith(site + "/")
+                assert address.startswith("/content/")
+                address = site + address
                 async with client.get(address) as res:
                     assert res.status == 200 and await res.read() == body
                 while await upload_one(gw):

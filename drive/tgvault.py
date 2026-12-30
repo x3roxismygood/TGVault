@@ -460,11 +460,7 @@ class UI:
                     sid,
                 )
                 # Private links must stay under this tab's service worker.
-                base = (
-                    "/private/"
-                    if protected(db, row["source"])
-                    else self.site + "/content/"
-                )
+                base = "/private/" if protected(db, row["source"]) else "/content/"
                 urls.append({"url": base + code})
             return {"urls": urls, "expires": timestamp(now + 900)}
         if op == "PATCH user/setting":
