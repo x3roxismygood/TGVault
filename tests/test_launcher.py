@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 from contextlib import asynccontextmanager, closing
 from unittest.mock import AsyncMock
@@ -74,7 +75,14 @@ async def test_same_title_does_not_hide_an_old_frontend(installation):
 @pytest.mark.asyncio
 async def test_launcher_uses_one_connection_and_keeps_lock(installation, monkeypatch):
     remote = object()
-    served = AsyncMock()
+    ready = asyncio.Event()
+
+    async def work(gw):
+        assert gw.remote is remote
+        ready.set()
+        await asyncio.Future()
+
+    served = AsyncMock(side_effect=work)
 
     @asynccontextmanager
     async def connect(root, db, action, qr):
@@ -88,10 +96,15 @@ async def test_launcher_uses_one_connection_and_keeps_lock(installation, monkeyp
             pytest.fail("El bloqueo se soltó antes de cerrar Telegram")
 
     monkeypatch.setattr(cli, "connect", connect)
-    monkeypatch.setattr(cli, "serve", served)
-    await cli.main()
-    served.assert_awaited_once()
-    assert served.await_args.args[2] is remote
+    monkeypatch.setattr(cli, "worker", served)
+    task = asyncio.create_task(cli.main())
+    try:
+        await asyncio.wait_for(ready.wait(), 2)
+        served.assert_awaited_once()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
     with portalocker.Lock(installation.parent / "drive.lock", timeout=0):
         pass
 
@@ -124,3 +137,61 @@ async def test_privacy_reset_needs_confirmation_and_exclusive_lock(
         assert meta(db, "recipient") == ""
         assert db.execute("SELECT context FROM td_private").fetchone()[0] == "context"
         assert not db.execute("SELECT 1 FROM td_pending").fetchone()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["start", "serve"])
+@pytest.mark.parametrize("paused", [True, False])
+async def test_offline_queue_starts_before_connect(
+    installation, monkeypatch, action, paused
+):
+    import time
+    from drive.files import create_session, upload
+    from aiohttp import ClientSession
+
+    monkeypatch.setattr(cli.sys, "argv", ["drive", action])
+    with closing(open_db(installation)) as db, db:
+        set_meta(db, "owner", "1")
+        if paused:
+            set_meta(db, "wait_until", int(time.time()) + 60)
+    online = asyncio.get_running_loop().create_future()
+    calls = []
+
+    @asynccontextmanager
+    async def offline(root, db, mode, qr):
+        calls.append(mode)
+        raise OSError("sin red")
+        yield
+
+    @asynccontextmanager
+    async def ready(root, db, remote):
+        async with running(root, db, remote) as (url, gw):
+            online.set_result((url, gw))
+            yield url, gw
+
+    monkeypatch.setattr(cli, "connect", offline)
+    monkeypatch.setattr(cli, "running", ready)
+    task = asyncio.create_task(cli.main())
+    try:
+        await asyncio.sleep(0.1)
+        if task.done():
+            await task
+        url, gw = await asyncio.wait_for(online, 2)
+        async with ClientSession() as c:
+            assert (await c.get(url + "/api/v4/site/ping")).status == 200
+        assert calls == ([] if paused else ["serve"])
+        db = gw.db
+        with db:
+            uid = create_session(db, {"uri": "cloudreve://my/local", "size": 1})[
+                "session_id"
+            ]
+            await upload(gw, uid, 0, b"x")
+            assert [
+                x
+                async for x in gw.chunks(
+                    db.execute("SELECT key FROM td_objects").fetchone()[0], 0, 1
+                )
+            ] == [b"x"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

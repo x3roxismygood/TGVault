@@ -34,13 +34,19 @@ async def authenticate(client, qr=False):
                 except TimeoutError:
                     print("QR caducado")
             raise ValueError("Vuelve a iniciar la vinculación")
-        phone = input("Teléfono con prefijo internacional > ").strip()
+        phone = (
+            await asyncio.to_thread(input, "Teléfono con prefijo internacional > ")
+        ).strip()
         sent = await client.send_code_request(phone)
         for _ in range(3):
             try:
                 await client.sign_in(
                     phone=phone,
-                    code=getpass.getpass("Código de Telegram > ").strip(),
+                    code=(
+                        await asyncio.to_thread(
+                            getpass.getpass, "Código de Telegram > "
+                        )
+                    ).strip(),
                     phone_code_hash=sent.phone_code_hash,
                 )
                 return
@@ -53,7 +59,11 @@ async def authenticate(client, qr=False):
         for _ in range(3):
             try:
                 await client.sign_in(
-                    password=getpass.getpass("Contraseña 2FA de Telegram > ")
+                    password=(
+                        await asyncio.to_thread(
+                            getpass.getpass, "Contraseña 2FA de Telegram > "
+                        )
+                    )
                 )
                 return
             except errors.PasswordHashInvalidError:
@@ -89,8 +99,10 @@ async def connect(root, db, action, qr=False):
     if not config.exists():
         if action != "login":
             raise ValueError("Primero ejecuta login")
-        api_id = int(input("Telegram API ID > ").strip())
-        api_hash = getpass.getpass("Telegram API hash > ").strip()
+        api_id = int((await asyncio.to_thread(input, "Telegram API ID > ")).strip())
+        api_hash = (
+            await asyncio.to_thread(getpass.getpass, "Telegram API hash > ")
+        ).strip()
         if (
             api_id <= 0
             or len(api_hash) != 32
@@ -141,11 +153,10 @@ async def connect(root, db, action, qr=False):
                 )
                 suffix = (me.phone or "")[-4:]
                 if (
-                    input(f"¿Vincular la cuenta terminada en {suffix}? [s/N] ")
-                    .strip()
-                    .lower()
-                    != "s"
-                ):
+                    await asyncio.to_thread(
+                        input, f"¿Vincular la cuenta terminada en {suffix}? [s/N] "
+                    )
+                ).strip().lower() != "s":
                     await client.log_out()
                     raise ValueError("Vinculación cancelada")
         bind(db, me.id)
@@ -304,6 +315,6 @@ async def upload_one(gw):
 
 
 async def worker(gw):
-    while True:
+    while gw.remote.client.is_connected():
         sent = await upload_one(gw)
         await asyncio.sleep(2 if sent else 1)

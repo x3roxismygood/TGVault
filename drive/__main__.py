@@ -39,16 +39,48 @@ def status(root):
             print(f"Espera de Telegram · {wait} s")
 
 
-async def serve(root, db, remote):
+async def reconnect(root, gw, start):
+    delay = 2
+    while True:
+        wait = int(meta(gw.db, "wait_until", 0)) - time.time()
+        if wait > 0:
+            print(f"Telegram en pausa durante {int(wait) + 1} segundos", flush=True)
+            await asyncio.sleep(wait)
+            continue
+        action = "login" if start and not meta(gw.db, "owner") else "serve"
+        try:
+            async with connect(root, gw.db, action, False) as remote:
+                gw.remote = remote
+                delay = 2
+                try:
+                    await worker(gw)
+                finally:
+                    gw.remote = None
+        except (ValueError, EOFError, *AUTH_ERRORS) as exc:
+            print(
+                f"Telegram sin vincular ({type(exc).__name__}). Detén el servidor y ejecuta login.",
+                flush=True,
+            )
+            return
+        except (OSError, errors.RPCError, *WAITS) as exc:
+            print(
+                f"Telegram no disponible ({type(exc).__name__}). Se reintentará la conexión.",
+                flush=True,
+            )
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 60)
+
+
+async def serve(root, db, start):
     loop = asyncio.get_running_loop()
     if os.name != "nt":
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
-    async with running(root, db, remote) as (url, gw):
+    async with running(root, db, None) as (url, gw):
         print(
             f"TGVault activo en {url}. Usa status para comprobar los envíos",
             flush=True,
         )
-        task = asyncio.create_task(worker(gw))
+        task = asyncio.create_task(reconnect(root, gw, start))
         cleanup = 0
         try:
             while True:
@@ -188,11 +220,12 @@ async def main():
                     "Subidas privadas incompletas canceladas. Abre Preferencias en cada navegador antes de volver a subir archivos."
                 )
                 return
-            action = "login" if args.action == "start" else args.action
-            async with connect(root, db, action, getattr(args, "qr", False)) as remote:
-                if args.action in ("serve", "start"):
-                    await serve(root, db, remote)
-                elif args.action == "purge":
+            if args.action in ("serve", "start"):
+                return await serve(root, db, args.action == "start")
+            async with connect(
+                root, db, args.action, getattr(args, "qr", False)
+            ) as remote:
+                if args.action == "purge":
                     await remote.purge()
                 else:
                     print("Sesión vinculada" if remote else "Sesión cerrada")
