@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
+from contextlib import closing
 
 DB_NAME = "T-Drive_FileSystem.db"
 BLOCK = 32 * 1024**2
@@ -102,11 +103,13 @@ def copy_index(source: Path, root: Path):
     target = root / DB_NAME
     if target.exists():
         raise ValueError("Ya existe el índice de destino")
-    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as src:
+    with closing(
+        sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as src:
         if src.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError("El índice de origen está dañado")
         if src.execute(
-            "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td_%'"
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td!_%' ESCAPE '!'"
         ).fetchone()[0]:
             raise ValueError(
                 "Para restaurar TGVault se necesita el directorio completo"
@@ -114,12 +117,8 @@ def copy_index(source: Path, root: Path):
         src.execute(
             "SELECT Id, ParentId, Name, MessageId, IsFolder FROM FSitems LIMIT 0"
         )
-        out = sqlite3.connect(target)
-        try:
+        with closing(sqlite3.connect(target)) as out:
             src.backup(out)
-        finally:
-            out.close()
-    src.close()
 
 
 ROOT = "0"
