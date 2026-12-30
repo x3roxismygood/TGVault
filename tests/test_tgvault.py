@@ -63,7 +63,7 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                                 f'url:"index.html",revision:"{revision}"',
                                 original.read("sw.js").decode(),
                             )
-                            == script
+                            == script.split("// End TGVault worker", 1)[1].lstrip()
                         )
                     for path in [
                         *resources,

@@ -6,7 +6,7 @@ Esta carpeta contiene únicamente la distribución de la interfaz, el código fu
 - [source.tar.gz](source.tar.gz) contiene el [código fuente de la interfaz](https://github.com/cloudreve/frontend/tree/092c1f54dfbead46213fc7d389283d8528779fc9), correspondiente al submódulo `assets` de esa versión. Incluye los archivos de compilación y dependencias declaradas.
 - TGVault lee los recursos desde el ZIP. Al servir el HTML sustituye las variables de título, descripción e iconos. Los puntos de extensión `siteScript` y `sidebar_bottom` permiten adaptar la navegación, el indicador de espacio y el botón «Nuevo» desde [sidebar.html](../../drive/sidebar.html) sin modificar el ZIP. La API y la gestión de cuentas y almacenamiento se implementan en Python.
 
-Al servir `sw.js`, TGVault actualiza únicamente la revisión de `index.html` en la lista de caché de Workbox para que el navegador detecte los cambios en la página.
+Al servir `sw.js`, TGVault antepone [el controlador de transferencias privadas](../../drive/vault-worker.js) y actualiza la revisión de `index.html` en la caché de Workbox. El [código de Preferencias](../../webcrypto) se carga desde el propio servidor. El ZIP permanece intacto.
 
 Para reconstruir la interfaz, descomprime el código fuente y ejecuta estos comandos desde su carpeta con Node.js y Yarn Classic. El resultado estará en `build/`.
 

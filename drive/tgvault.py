@@ -47,11 +47,14 @@ from .files import (
     upload,
 )
 from .gateway import Gateway, sha
+from .privacy import OVERHEAD, Preferences, context, protected, validate
 
 DESCRIPTION = "TGVault es un proyecto independiente. Usa la API de Telegram para guardar tus archivos."
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 DESIGN = WEB.parents[2] / "Design"
 SIDEBAR = Path(__file__).with_name("sidebar.html").read_text(encoding="utf-8")
+CLIENT = Path(__file__).with_name("vault.js").read_bytes()
+WORKER = Path(__file__).with_name("vault-worker.js").read_bytes()
 BRAND = {
     "brand/light.svg": "horizontal-transparente-para-fondo-claro.svg",
     "brand/dark.svg": "horizontal-transparente-para-fondo-oscuro.svg",
@@ -163,12 +166,15 @@ class UI:
         self.login_lock = asyncio.Lock()
         self.failures = deque()
         self.links = {}
+        self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
         self.index = assets.read("index.html")
         for key, value in {
             "siteName": "TGVault",
             "siteDes": DESCRIPTION,
-            "siteScript": LINK_UPGRADE + SIDEBAR,
+            "siteScript": LINK_UPGRADE
+            + SIDEBAR
+            + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}"></script>',
             "pwa_small_icon": "/brand/favicon.ico",
             "pwa_medium_icon": "/brand/192.png",
         }.items():
@@ -176,11 +182,15 @@ class UI:
         # Workbox must cache the rendered page, not reuse the original ZIP's
         # revision across changes to siteScript. Keep every other entry intact.
         revision = hashlib.sha256(self.index).hexdigest().encode()
-        self.worker = re.sub(
-            rb'url:"index.html",revision:"[a-f0-9]+"',
-            b'url:"index.html",revision:"' + revision + b'"',
-            assets.read("sw.js"),
-            count=1,
+        self.worker = (
+            WORKER
+            + b"\n"
+            + re.sub(
+                rb'url:"index.html",revision:"[a-f0-9]+"',
+                b'url:"index.html",revision:"' + revision + b'"',
+                assets.read("sw.js"),
+                count=1,
+            )
         )
         if not meta(self.db, "password"):
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
@@ -304,7 +314,10 @@ class UI:
                 return reply(self.session() if req.method == "POST" else "")
             if not auth:
                 return reply(None, 401, "Inicia sesión")
-            return reply(await self.files(req, op, access))
+            result = reply(await self.files(req, op, access))
+            if op == "GET user/setting":
+                self.privacy.authorize(result, access, self.site.startswith("https://"))
+            return result
         except (
             ValueError,
             TypeError,
@@ -326,7 +339,7 @@ class UI:
             return self.user()
         if op == "GET user/capacity":
             used = db.execute(
-                "SELECT coalesce(sum(size),0) FROM td_objects"
+                "SELECT coalesce(sum(coalesce(p.size,o.size)),0) FROM td_objects o LEFT JOIN td_private p USING(key)"
             ).fetchone()[0]
             # Cloudreve expects a numeric denominator. It is not a quota.
             return {"total": 2**60, "used": used}
@@ -349,23 +362,58 @@ class UI:
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
             async with self.gw.slots:
-                return await upload(self.gw, uid, int(index), await req.read())
+                return await upload(
+                    self.gw,
+                    uid,
+                    int(index),
+                    await req.read(),
+                    req.headers.get("X-TGV-Sealed") == "1",
+                )
         if op == "PUT file/content":
             item = resolve(db, req.query["uri"])
             async with self.gw.slots:
-                body = await req.read()
                 row = node(db, item)
                 if not row["source"] or (
                     req.query.get("previous")
                     and req.query["previous"] != describe(db, item)["primary_entity"]
                 ):
                     raise ValueError("El archivo ha cambiado")
+                recipient = meta(db, "recipient", "")
+                previous = protected(db, row["source"])
+                if previous and previous.split(".")[2] != recipient:
+                    raise ValueError(
+                        "Activa la clave original antes de editar el archivo privado"
+                    )
+                if "X-TGV-Plan" in req.headers:
+                    size = int(req.headers["X-TGV-Plan"])
+                    if not 0 <= size <= BLOCK:
+                        raise ValueError("Tamaño fuera de límites")
+                    return context(size, recipient) if recipient else ""
+                token = req.headers.get("X-TGV-Context", "")
+                if bool(recipient) != bool(token):
+                    raise ValueError("Comprueba el cifrado en Preferencias")
+                body = await req.read()
+                if meta(db, "recipient", "") != recipient or (
+                    not token and len(body) > BLOCK
+                ):
+                    raise ValueError("La configuración o el tamaño no son válidos")
+                size = validate(db, token, len(body)) if token else len(body)
                 return await self.replace(
-                    item, body, row["source"], client_scheme(req.query["uri"])
+                    item,
+                    body,
+                    row["source"],
+                    client_scheme(req.query["uri"]),
+                    token,
+                    size,
                 )
         data = await req.json() if req.can_read_body else {}
         if op == "PUT file/upload":
-            return create_session(db, data)
+            recipient = meta(db, "recipient", "")
+            if req.headers.get("X-TGV-Key", "") != recipient:
+                raise ValueError(
+                    "Desbloquea la clave de cifrado en Ajustes → Preferencias"
+                )
+            return create_session(db, data, recipient)
         if op == "POST file/create":
             scheme = client_scheme(data["uri"])
             parent, name = resolve(db, data["uri"], parent=True)
@@ -394,7 +442,13 @@ class UI:
                     bool(data.get("download")),
                     access,
                 )
-                urls.append({"url": self.site + "/content/" + code})
+                # Private links must stay under this tab's service worker.
+                base = (
+                    "/private/"
+                    if protected(db, row["source"])
+                    else self.site + "/content/"
+                )
+                urls.append({"url": base + code})
             return {"urls": urls, "expires": timestamp(now + 900)}
         if op == "PATCH user/setting":
             with db:
@@ -421,7 +475,7 @@ class UI:
                 return change(self.gw, op, data)
         raise ValueError("Función no disponible en TGVault")
 
-    async def replace(self, item, body, previous, scheme):
+    async def replace(self, item, body, previous, scheme, token, size):
         db = self.db
         key = "data/" + uuid.uuid4().hex
         await self.gw.put(key, None, 1, body)
@@ -432,9 +486,13 @@ class UI:
             ).rowcount:
                 self.gw.retire(key)
             else:
+                if token:
+                    db.execute(
+                        "INSERT INTO td_private VALUES(?,?,?)", (key, token, size)
+                    )
                 db.execute(
                     "UPDATE FSitems SET Size=?,TimeUpdate=unixepoch(),MessageId=0,RemoteId=NULL,RemoteUniqueId=NULL,IdInMessage=NULL WHERE Id=?",
-                    (len(body), item),
+                    (size, item),
                 )
                 if not db.execute(
                     "SELECT 1 FROM td_map WHERE source=?", (previous,)
@@ -477,10 +535,27 @@ class UI:
             "Referrer-Policy": "no-referrer",
         }
         async with self.gw.slots:
+            token = protected(self.db, key)
+            if token:
+                if req.headers.get("X-TGV-Sealed") != "1":
+                    raise web.HTTPForbidden(
+                        text="Abre TGVault y desbloquea tu clave en Preferencias."
+                    )
+                headers["X-TGV-Context"] = token
+                # Each browser range is a separate authenticated block request.
+                # Keep the link alive during long transfers, with an idle timeout.
+                if req.method == "GET":
+                    self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
             return await self.gw.read(req, key, headers)
 
     async def static(self, req):
         name = req.match_info["name"]
+        if name == "brand/vault.js":
+            return web.Response(
+                body=CLIENT,
+                content_type="text/javascript",
+                headers={"Cache-Control": "no-cache"},
+            )
         if name in BRAND:
             path = DESIGN / BRAND[name]
             headers = {"Cache-Control": "no-cache"}
@@ -548,10 +623,13 @@ async def running(root, db, remote):
     host, port = os.environ.get("TD_LISTEN", "127.0.0.1:5212").rsplit(":", 1)
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
-        app = web.Application(client_max_size=BLOCK + 1)
+        app = web.Application(client_max_size=BLOCK + OVERHEAD + 1)
         app.router.add_get("/api/ui/refresh", refresh_ui)
+        app.router.add_get("/api/ui/privacy", ui.privacy.handle)
+        app.router.add_put("/api/ui/privacy", ui.privacy.handle)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
+        app.router.add_get("/private/{token}", ui.download)
         app.router.add_get("/{name:.*}", ui.static)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()

@@ -23,6 +23,7 @@ from .catalog import (
     set_meta,
     unique,
 )
+from .privacy import CONTEXT, OVERHEAD, context
 
 
 def flags(*bits):
@@ -253,7 +254,7 @@ def listing(db, params):
     }
 
 
-def create_session(db, body):
+def create_session(db, body, recipient=""):
     size = int(body["size"])
     if not 0 <= size <= POLICY["max_size"]:
         raise ValueError("Tamaño fuera de límites")
@@ -261,7 +262,7 @@ def create_session(db, body):
         parent, name = resolve(db, body["uri"], parent=True, create_dirs=True)
         if child(db, parent, name):
             raise ValueError("Ya existe ese archivo")
-        uid = str(uuid.uuid4())
+        uid = context(size, recipient) if recipient else str(uuid.uuid4())
         db.execute(
             "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
             (uid, "data/" + uuid.uuid4().hex),
@@ -277,7 +278,7 @@ def create_session(db, body):
     }
 
 
-async def upload(gw, uid, index, body):
+async def upload(gw, uid, index, body, sealed=False):
     db = gw.db
     row = db.execute(
         "SELECT * FROM td_uploads u JOIN td_pending p ON p.upload=u.id WHERE u.id=?",
@@ -286,8 +287,15 @@ async def upload(gw, uid, index, body):
     if not row:
         raise ValueError("Sesión de subida caducada")
     size = row["size"]
+    private = CONTEXT.fullmatch(uid)
+    if bool(private) != sealed or (private and private[2] != meta(db, "recipient", "")):
+        raise ValueError("Comprueba la clave de cifrado en Preferencias")
+    overhead = OVERHEAD if private else 0
     count = max(1, (size + BLOCK - 1) // BLOCK)
-    if not 0 <= index < count or len(body) != min(BLOCK, size - index * BLOCK):
+    if (
+        not 0 <= index < count
+        or len(body) != min(BLOCK, size - index * BLOCK) + overhead
+    ):
         raise ValueError("Tamaño o número de bloque incorrecto")
     await gw.put(row["key"], uid, index + 1, body)
     if (
@@ -297,7 +305,11 @@ async def upload(gw, uid, index, body):
         == count
     ):
         with db:
-            gw.complete(row["key"], uid, size)
+            gw.complete(row["key"], uid, size + count * overhead)
+            if private:
+                db.execute(
+                    "INSERT INTO td_private VALUES(?,?,?)", (row["key"], uid, size)
+                )
             create(db, row["parent"], row["name"], row["key"], size)
 
 

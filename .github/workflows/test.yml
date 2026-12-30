@@ -10,6 +10,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test browser encryption and verify bundled client
+        working-directory: webcrypto
+        run: |
+          yarn install --frozen-lockfile --ignore-scripts
+          yarn test
+          yarn build
+          git diff --exit-code -- ../drive/vault.js
       - name: Validate compose and build
         run: |
           docker compose config --quiet

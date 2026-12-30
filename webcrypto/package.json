@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "esbuild preferences.mjs --bundle --platform=browser --target=es2022 --minify --outfile=../drive/vault.js",
+    "test": "node --test keys.test.mjs worker.test.mjs"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "0.8.2",
+    "micro-key-producer": "0.11.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

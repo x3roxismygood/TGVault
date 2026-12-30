@@ -16,4 +16,6 @@
 !drive
 !drive/*.py
 !drive/sidebar.html
+!drive/vault.js
+!drive/vault-worker.js
 drive/__pycache__
