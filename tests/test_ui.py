@@ -185,6 +185,7 @@ async def test_existing_index_keeps_renames(tmp_path):
 
 def test_session_upgrade(tmp_path):
     import sqlite3
+
     from drive.catalog import DB_NAME
 
     with closing(sqlite3.connect(tmp_path / DB_NAME)) as db, db:

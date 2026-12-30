@@ -9,7 +9,7 @@ Gestor de archivos personal que utiliza Telegram como almacenamiento.
 
 [![Test](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml/badge.svg)](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-amd64-2496ED?logo=docker&logoColor=white)
 ![Cloudreve UI](https://img.shields.io/badge/UI-Cloudreve%204.20.0-199DE3)
 [![Último commit](https://img.shields.io/github/last-commit/x3roxismygood/TGVault)](https://github.com/x3roxismygood/TGVault/commits/main)
 

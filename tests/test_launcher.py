@@ -152,8 +152,10 @@ async def test_offline_queue_starts_before_connect(
     installation, monkeypatch, action, paused
 ):
     import time
-    from drive.files import create_session, upload
+
     from aiohttp import ClientSession
+
+    from drive.files import create_session, upload
 
     monkeypatch.setattr(cli.sys, "argv", ["drive", action])
     with closing(open_db(installation)) as db, db:

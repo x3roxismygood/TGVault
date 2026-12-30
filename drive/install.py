@@ -21,7 +21,7 @@ def install():
     if marker.is_file() and marker.read_bytes() == digest:
         return
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-r", str(requirements)]
+        [sys.executable, "-m", "pip", "install", "-r", str(requirements)], check=False
     )
     if result.returncode:
         raise SystemExit(result.returncode)

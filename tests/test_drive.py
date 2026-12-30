@@ -192,9 +192,10 @@ async def test_paused_legacy_releases_telegram(db):
 
 @pytest.mark.asyncio
 async def test_paused_write_leaves_slots_available(db, tmp_path, monkeypatch):
+    import asyncio
+
     from drive.catalog import create
     from drive.tgvault import UI
-    import asyncio
 
     configure(db, "http://localhost")
     gw = Gateway(tmp_path, db, None)

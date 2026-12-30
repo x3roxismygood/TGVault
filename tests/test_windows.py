@@ -33,6 +33,7 @@ def test_launcher_updates_only_after_a_successful_install(tmp_path):
             capture_output=True,
             env={**os.environ, "PYTHONPATH": ""},
             timeout=30,
+            check=False,
         )
 
     assert launch().returncode != 0

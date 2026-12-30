@@ -6,8 +6,8 @@ import re
 import sqlite3
 import time
 import uuid
-from pathlib import Path
 from contextlib import closing
+from pathlib import Path
 
 DB_NAME = "T-Drive_FileSystem.db"
 BLOCK = 32 * 1024**2
