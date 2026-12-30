@@ -36,3 +36,15 @@ def test_trash_is_not_a_move_destination(gw, copy, dst):
     with pytest.raises(ValueError, match="papelera"):
         change(gw, "POST file/move", {"uris": [HOME + "X"], "dst": dst, "copy": copy})
     assert resolve(gw.db, HOME + "X")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_restore_checks_the_whole_path(gw, nested):
+    p = resolve(gw.db, HOME + "P")
+    parent = create(gw.db, p, "D")["Id"] if nested else p
+    item = create(gw.db, parent, "C")["Id"]
+    path = "P/D/C" if nested else "P/C"
+    change(gw, "DELETE file", {"uris": [HOME + path, HOME + "P"]})
+    change(gw, "POST file/restore", {"uris": [BIN + "C"]})
+    change(gw, "DELETE file/trash", {})
+    assert resolve(gw.db, HOME + "C") == item

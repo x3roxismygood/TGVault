@@ -111,6 +111,22 @@ def uri_for(db, item, scheme="cloudreve"):
     )
 
 
+def live_folder(db, item):
+    seen = set()
+    while item != ROOT:
+        if item == TRASH or item in seen:
+            return False
+        seen.add(item)
+        row = db.execute(
+            "SELECT ParentId FROM FSitems JOIN td_map ON item=Id WHERE Id=? AND IsFolder=1",
+            (item,),
+        ).fetchone()
+        if not row:
+            return False
+        item = row[0]
+    return True
+
+
 def describe(db, item, extended=False, *, scheme="cloudreve"):
     if item == TRASH:
         return {
@@ -127,10 +143,8 @@ def describe(db, item, extended=False, *, scheme="cloudreve"):
     uri = uri_for(db, item, scheme)
     attrs = json.loads(row["attrs"] or "{}")
     if row["old_name"]:
-        try:
-            base = uri_for(db, row["old_parent"], scheme)
-        except ValueError:
-            base = f"{scheme}://my/"
+        parent = row["old_parent"]
+        base = uri_for(db, parent if live_folder(db, parent) else ROOT, scheme)
         attrs["sys:restore_uri"] = (
             base.rstrip("/") + "/" + quote(row["old_name"], safe="")
         )
@@ -384,9 +398,7 @@ def change(gw, op, body):
             target = row["old_parent"]
             if not row["removed"]:
                 raise ValueError("No está en la papelera")
-            if not db.execute(
-                "SELECT 1 FROM td_map WHERE item=?", (target,)
-            ).fetchone():
+            if not live_folder(db, target):
                 target = ROOT
             move(db, row, target, unique(db, target, row["old_name"]))
             db.execute("DELETE FROM td_trash WHERE item=?", (item,))
