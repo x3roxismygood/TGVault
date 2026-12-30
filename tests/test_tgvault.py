@@ -28,9 +28,9 @@ class MemoryRemote:
 
 
 @pytest.mark.asyncio
-async def test_bundled_ui(tmp_path, monkeypatch):
-    site = "http://127.0.0.1:15215"
-    monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15215")
+async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
     email, password = "integration@example.org", secrets.token_hex(16)
     source = os.environ.get("TEST_INDEX")
     await setup(tmp_path, email, password, site, Path(source) if source else None)

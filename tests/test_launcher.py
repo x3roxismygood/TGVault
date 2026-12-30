@@ -14,19 +14,24 @@ from drive.tgvault import running, setup
 
 
 @pytest_asyncio.fixture
-async def installation(tmp_path, monkeypatch):
-    monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15218")
+async def installation(tmp_path, monkeypatch, unused_tcp_port):
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
     monkeypatch.setenv("TD_HOME", str(tmp_path))
     monkeypatch.setattr(cli.sys, "argv", ["drive", "start"])
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     await setup(
-        tmp_path, "test@example.org", secrets.token_hex(18), "http://127.0.0.1:15218"
+        tmp_path,
+        "test@example.org",
+        secrets.token_hex(18),
+        f"http://127.0.0.1:{unused_tcp_port}",
     )
     return tmp_path / "instance"
 
 
 @pytest.mark.asyncio
-async def test_second_launch_identifies_running_installation(installation, capsys):
+async def test_second_launch_identifies_running_installation(
+    installation, capsys, unused_tcp_port
+):
     with (
         portalocker.Lock(installation.parent / "drive.lock", timeout=0),
         closing(open_db(installation)) as db,
@@ -34,7 +39,8 @@ async def test_second_launch_identifies_running_installation(installation, capsy
         async with running(installation, db, None):
             await cli.main()
             assert (
-                "ya está activo. Abre http://127.0.0.1:15218" in capsys.readouterr().out
+                f"ya está activo. Abre http://127.0.0.1:{unused_tcp_port}"
+                in capsys.readouterr().out
             )
             with closing(open_db(installation.parent)) as other:
                 set_meta(other, "instance", "other")
@@ -45,7 +51,7 @@ async def test_second_launch_identifies_running_installation(installation, capsy
 
 
 @pytest.mark.asyncio
-async def test_same_title_does_not_hide_an_old_frontend(installation):
+async def test_same_title_does_not_hide_an_old_frontend(installation, unused_tcp_port):
     with closing(open_db(installation)) as db:
         instance = meta(db, "instance")
 
@@ -63,9 +69,9 @@ async def test_same_title_does_not_hide_an_old_frontend(installation):
     runner = web.AppRunner(app)
     await runner.setup()
     try:
-        await web.TCPSite(runner, "127.0.0.1", 15218).start()
+        await web.TCPSite(runner, "127.0.0.1", unused_tcp_port).start()
         assert await cli.existing_server(installation) == (
-            "http://127.0.0.1:15218",
+            f"http://127.0.0.1:{unused_tcp_port}",
             False,
         )
     finally:

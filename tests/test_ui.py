@@ -89,9 +89,9 @@ async def test_cached_explorer_tree_and_trash(tmp_path, scheme):
 
 
 @pytest.mark.asyncio
-async def test_rotate_and_logout(tmp_path, monkeypatch):
-    site = "http://127.0.0.1:15216"
-    monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15216")
+async def test_rotate_and_logout(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
     email, password = "user@example.org", secrets.token_urlsafe(24)
     await setup(tmp_path, email, password, site)
     root = tmp_path / "instance"
