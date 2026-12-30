@@ -77,3 +77,30 @@ async def test_zip_read_off_loop(tmp_path, monkeypatch):
         monkeypatch.setattr(z, "read", checked)
         req = SimpleNamespace(match_info={"name": "version.json"})
         assert (await ui.static(req)).body == read("version.json")
+
+
+def test_trash_batches_original_folders(tmp_path):
+    from drive.catalog import create
+    from drive.files import change
+
+    with closing(open_db(tmp_path)) as db:
+        configure(db, "http://localhost")
+        gw = SimpleNamespace(db=db)
+        removed = []
+        for i in range(30):
+            parent = create(db, "0", f"D{i}")["Id"]
+            create(db, parent, f"x{i}")
+            removed.append(f"cloudreve://my/D{i}/x{i}")
+        change(gw, "DELETE file", {"uris": removed})
+        change(gw, "DELETE file", {"uris": ["cloudreve://my/D1"]})
+        change(
+            gw, "DELETE file", {"uris": ["cloudreve://my/D2"], "skip_soft_delete": True}
+        )
+        queries = []
+        db.set_trace_callback(queries.append)
+        rows = listing(db, {"uri": "cloudreve://trash/"})["files"]
+        restore = {r["name"]: r["metadata"]["sys:restore_uri"] for r in rows}
+        assert restore["x0"] == removed[0]
+        assert restore["x1"] == "cloudreve://my/x1"
+        assert restore["x2"] == "cloudreve://my/x2"
+        assert len(queries) < 10

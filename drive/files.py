@@ -117,12 +117,17 @@ def uri_for(db, item, scheme="cloudreve", *, known=None, paths=None):
     return path
 
 
-def live_folder(db, item):
+def live_folder(db, item, *, known=None):
     seen = set()
     while item != ROOT:
         if item == TRASH or item in seen:
             return False
         seen.add(item)
+        if known is not None:
+            if item not in known or not known[item]["IsFolder"]:
+                return False
+            item = known[item]["ParentId"]
+            continue
         row = db.execute(
             "SELECT ParentId FROM FSitems JOIN td_map ON item=Id WHERE Id=? AND IsFolder=1",
             (item,),
@@ -133,7 +138,36 @@ def live_folder(db, item):
     return True
 
 
-def describe(db, item, extended=False, *, scheme="cloudreve", known=None, paths=None):
+def original_paths(db, rows, scheme):
+    parents = {r["old_parent"] for r in rows if r["old_name"]}
+    paths = {ROOT: f"{scheme}://my/"}
+    if parents - {ROOT}:
+        sql = (
+            """WITH RECURSIVE ancestors(id) AS (
+            SELECT parent FROM td_trash
+            UNION SELECT f.ParentId FROM FSitems f JOIN ancestors a ON f.Id=a.id
+            WHERE f.Id NOT IN ('0','trash')
+        ) """
+            + NODES
+            + "JOIN ancestors a ON f.Id=a.id"
+        )
+        known = {r["Id"]: r for r in db.execute(sql)}
+        for parent in parents:
+            if live_folder(db, parent, known=known):
+                uri_for(db, parent, scheme, known=known, paths=paths)
+    return paths
+
+
+def describe(
+    db,
+    item,
+    extended=False,
+    *,
+    scheme="cloudreve",
+    known=None,
+    paths=None,
+    originals=None,
+):
     if item == TRASH:
         return {
             "id": TRASH,
@@ -150,7 +184,10 @@ def describe(db, item, extended=False, *, scheme="cloudreve", known=None, paths=
     attrs = json.loads(row["attrs"] or "{}")
     if row["old_name"]:
         parent = row["old_parent"]
-        base = uri_for(db, parent if live_folder(db, parent) else ROOT, scheme)
+        if originals is not None:
+            base = originals.get(parent, originals[ROOT])
+        else:
+            base = uri_for(db, parent if live_folder(db, parent) else ROOT, scheme)
         attrs["sys:restore_uri"] = (
             base.rstrip("/") + "/" + quote(row["old_name"], safe="")
         )
@@ -260,10 +297,19 @@ def listing(db, params):
     scheme = client_scheme(uri)
     parent = describe(db, folder, scheme=scheme)
     paths = {folder: parent["path"]}
+    visible = rows[page * limit : (page + 1) * limit]
+    originals = original_paths(db, visible, scheme)
     return {
         "files": [
-            describe(db, r["Id"], scheme=scheme, known=known, paths=paths)
-            for r in rows[page * limit : (page + 1) * limit]
+            describe(
+                db,
+                r["Id"],
+                scheme=scheme,
+                known=known,
+                paths=paths,
+                originals=originals,
+            )
+            for r in visible
         ],
         "parent": parent,
         "storage_policy": POLICY,
