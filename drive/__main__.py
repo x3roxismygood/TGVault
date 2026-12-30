@@ -13,7 +13,7 @@ import portalocker
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
-from .catalog import DB_NAME, meta, open_db, sync
+from .catalog import DB_NAME, meta, open_db, set_meta, sync
 from .telegram import AUTH_ERRORS, WAITS, connect, worker
 from .tgvault import credentials, running, setup
 
@@ -117,6 +117,10 @@ async def main():
     sub.add_parser("status")
     sub.add_parser("serve")
     sub.add_parser("start", help="Vincular si hace falta y arrancar el servidor")
+    sub.add_parser(
+        "privacy-reset",
+        help="Desactiva el cifrado privado para nuevas subidas y cancela las privadas incompletas. Los archivos anteriores necesitan su clave original.",
+    ).add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("purge").add_argument(
         "--confirm", action="store_true", required=True
     )
@@ -172,6 +176,18 @@ async def main():
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
                 raise ValueError("Instancia incompleta. Revisa la copia de seguridad")
+            if args.action == "privacy-reset":
+                print(
+                    "Los archivos privados anteriores siguen necesitando su clave original."
+                )
+                with db:
+                    db.execute("DELETE FROM td_staging WHERE upload LIKE 'v1.%'")
+                    db.execute("DELETE FROM td_uploads WHERE id LIKE 'v1.%'")
+                    set_meta(db, "recipient", "")
+                print(
+                    "Subidas privadas incompletas canceladas. Abre Preferencias en cada navegador antes de volver a subir archivos."
+                )
+                return
             action = "login" if args.action == "start" else args.action
             async with connect(root, db, action, getattr(args, "qr", False)) as remote:
                 if args.action in ("serve", "start"):

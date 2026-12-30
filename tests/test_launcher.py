@@ -94,3 +94,33 @@ async def test_launcher_uses_one_connection_and_keeps_lock(installation, monkeyp
     assert served.await_args.args[2] is remote
     with portalocker.Lock(installation.parent / "drive.lock", timeout=0):
         pass
+
+
+@pytest.mark.asyncio
+async def test_privacy_reset_needs_confirmation_and_exclusive_lock(
+    installation, monkeypatch, capsys
+):
+    from drive.files import create_session
+
+    with closing(open_db(installation)) as db, db:
+        set_meta(db, "recipient", "a" * 64)
+        db.execute("INSERT INTO td_objects VALUES('old',0,'etag',0)")
+        db.execute("INSERT INTO td_private VALUES('old','context',0)")
+        create_session(db, {"uri": "cloudreve://my/x", "size": 1}, "a" * 64)
+    monkeypatch.setattr(cli.sys, "argv", ["drive", "privacy-reset"])
+    with pytest.raises(SystemExit):
+        await cli.main()
+    monkeypatch.setattr(cli.sys, "argv", ["drive", "privacy-reset", "--confirm"])
+    with (
+        portalocker.Lock(installation.parent / "drive.lock", timeout=0),
+        pytest.raises(portalocker.exceptions.AlreadyLocked),
+    ):
+        await cli.main()
+    with closing(open_db(installation)) as db:
+        assert meta(db, "recipient") == "a" * 64
+    await cli.main()
+    assert "clave original" in capsys.readouterr().out
+    with closing(open_db(installation)) as db:
+        assert meta(db, "recipient") == ""
+        assert db.execute("SELECT context FROM td_private").fetchone()[0] == "context"
+        assert not db.execute("SELECT 1 FROM td_pending").fetchone()
