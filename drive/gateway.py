@@ -210,6 +210,7 @@ class Gateway:
 
     def clean(self):
         with self.db:
+            self.db.execute("DELETE FROM td_receipts WHERE expires<=unixepoch()")
             for u in self.db.execute(
                 "SELECT * FROM td_uploads WHERE touched < unixepoch()-86400"
             ).fetchall():

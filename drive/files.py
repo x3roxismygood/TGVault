@@ -3,6 +3,7 @@
 import base64
 import json
 import mimetypes
+import sqlite3
 import time
 import uuid
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from .catalog import (
     set_meta,
     unique,
 )
+from .gateway import sha
 from .privacy import CONTEXT, OVERHEAD, context
 
 
@@ -276,6 +278,12 @@ def create_session(db, body, recipient=""):
         parent, name = resolve(db, body["uri"], parent=True, create_dirs=True)
         if child(db, parent, name):
             raise ValueError("Ya existe ese archivo")
+        previous = db.execute(
+            "SELECT upload FROM td_pending WHERE parent=? AND name=?", (parent, name)
+        ).fetchone()
+        if previous:
+            db.execute("DELETE FROM td_staging WHERE upload=?", (previous[0],))
+            db.execute("DELETE FROM td_uploads WHERE id=?", (previous[0],))
         uid = context(size, recipient) if recipient else str(uuid.uuid4())
         db.execute(
             "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
@@ -298,10 +306,25 @@ async def upload(gw, uid, index, body, sealed=False):
         "SELECT * FROM td_uploads u JOIN td_pending p ON p.upload=u.id WHERE u.id=?",
         (uid,),
     ).fetchone()
+    private = CONTEXT.fullmatch(uid)
     if not row:
+        receipt = db.execute(
+            """SELECT p.size,p.digest FROM td_receipts r JOIN td_parts p
+            ON p.key=r.key AND p.num=r.num
+            WHERE r.upload=? AND r.num=? AND r.expires>unixepoch()""",
+            (uid, index + 1),
+        ).fetchone()
+        # El navegador genera una trama distinta en cada reintento privado.
+        # Solo se confirma la operación previa, sin volver a escribir el bloque.
+        if (
+            receipt
+            and sealed == bool(private)
+            and receipt["size"] == len(body)
+            and (private or sha(body) == receipt["digest"])
+        ):
+            return
         raise ValueError("Sesión de subida caducada")
     size = row["size"]
-    private = CONTEXT.fullmatch(uid)
     if bool(private) != sealed or (private and private[2] != meta(db, "recipient", "")):
         raise ValueError("Comprueba la clave de cifrado en Preferencias")
     overhead = OVERHEAD if private else 0
@@ -318,13 +341,24 @@ async def upload(gw, uid, index, body, sealed=False):
         ]
         == count
     ):
-        with db:
-            gw.complete(row["key"], uid, size + count * overhead)
-            if private:
+        try:
+            with db:
+                if not live_folder(db, row["parent"]):
+                    raise ValueError("La carpeta de destino ya no está disponible")
+                gw.complete(row["key"], uid, size + count * overhead)
+                if private:
+                    db.execute(
+                        "INSERT INTO td_private VALUES(?,?,?)", (row["key"], uid, size)
+                    )
+                create(db, row["parent"], row["name"], row["key"], size)
                 db.execute(
-                    "INSERT INTO td_private VALUES(?,?,?)", (row["key"], uid, size)
+                    "INSERT INTO td_receipts VALUES(?,?,?,unixepoch()+86400)",
+                    (uid, row["key"], index + 1),
                 )
-            create(db, row["parent"], row["name"], row["key"], size)
+        except (ValueError, sqlite3.IntegrityError):
+            with db:
+                gw.abort(row["key"], uid)
+            raise
 
 
 def erase(gw, item):
