@@ -56,3 +56,35 @@ test("recovery file and v2 frames bind the key, size and position", async () => 
   copy[copy.length - 1] ^= 1;
   await assert.rejects(recover(copy, pass));
 });
+
+test("la contraseña abre los bloques de su base de datos sin archivo adicional", async () => {
+  const { passwordKey } = await import("./keys.mjs");
+  const pass = crypto.randomUUID(), instance = "ab".repeat(16);
+  const a = await passwordKey(pass, instance), b = await passwordKey(pass, instance);
+  assert.equal(a.id, b.id);
+  assert.notEqual(a.id, (await passwordKey(pass, "01".repeat(16))).id);
+  assert.notEqual(a.id, (await passwordKey(pass + "x", instance)).id);
+  assert.equal(a.publicKey.length, 1216);
+  await assert.rejects(passwordKey("corta", instance));
+  const context = "v2.3." + a.id + "." + instance;
+  const frame = await transform(a, "seal", context, 0, Uint8Array.of(1,2,3).buffer);
+  assert.deepEqual(new Uint8Array(await transform(b, "open", context, 0, frame)), Uint8Array.of(1,2,3));
+});
+
+test("la llave exige PRF y comprueba la misma credencial después del registro", async () => {
+  const { passkey } = await import("./keys.mjs");
+  const rawId = Uint8Array.of(2, 1, 0).buffer;
+  const secret = crypto.getRandomValues(new Uint8Array(32));
+  const provider = {
+    create: async () => ({ rawId, getClientExtensionResults: () => ({prf:{enabled:true}}) }),
+    get: async ({publicKey}) => {
+      assert.equal(publicKey.userVerification, "required");
+      assert.deepEqual(publicKey.allowCredentials[0].id, rawId);
+      return {rawId, getClientExtensionResults: () => ({prf:{results:{first:secret.slice().buffer}}})};
+    }
+  };
+  const key = await passkey(true, provider);
+  assert.equal(key.id, (await passkey(true, provider)).id);
+  provider.get = async () => ({rawId, getClientExtensionResults: () => ({prf:{}})});
+  await assert.rejects(passkey(true, provider), /PRF/);
+});

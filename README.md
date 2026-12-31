@@ -65,7 +65,7 @@ TGVault está pensado para una sola cuenta personal. No ofrece multiusuario, enl
 ```mermaid
 flowchart LR
     A[Navegador] -->|HTTP| B[Servidor TGVault]
-    B --> C[(Índice SQLite)]
+    B --> C[(Base de datos SQLite)]
     B --> D[Cola local según el modo]
     D -->|API de Telegram| E[Mensajes guardados]
 ```
@@ -96,7 +96,7 @@ También puedes [descargar el ZIP](https://github.com/x3roxismygood/TGVault/arch
 2. Crea el administrador web con un correo y una contraseña de al menos 12 caracteres.
 3. Cuando veas «TGVault activo», abre <http://127.0.0.1:5212>.
 4. Para vincular la cuenta, introduce en la consola tu API ID, API hash, teléfono y código de Telegram (y la contraseña 2FA si la usas).
-5. Si TGVault encuentra una copia en Mensajes guardados, escribe `WEB` para [recuperar el índice](#índice-en-mensajes-guardados) desde Preferencias o indica la ruta de tu `master.key` anterior.
+5. Si TGVault encuentra una copia en Mensajes guardados, escribe `WEB` para [recuperar la base de datos](#base-de-datos-en-mensajes-guardados) desde Preferencias o indica la ruta de tu `master.key` anterior.
 
 Para detenerlo, pulsa `Ctrl+C`.
 
@@ -140,7 +140,7 @@ python -m drive serve
 1. Detén el servicio y haz una [copia completa](#copias-de-seguridad) antes de actualizar. Conserva también la versión anterior del programa.
 2. Actualiza el código con `git pull --ff-only` o extrae el ZIP en una carpeta nueva conservando la misma ubicación de `TD_HOME`.
 3. En Windows abre `TGVault.cmd`. Si cambió `requirements.txt`, el lanzador reinstala las dependencias. En Linux o macOS activa el entorno virtual, ejecuta `python -m pip install -r requirements.txt` y luego `python -m drive serve`. Con Docker usa `docker compose up -d --build` desde el mismo proyecto y conserva el volumen.
-4. El índice se actualiza al abrirlo. Comprueba `status` y abre un archivo conocido. No vuelvas a ejecutar `init`.
+4. La base de datos se actualiza al iniciar el servidor. Comprueba `status` y abre un archivo conocido. No vuelvas a ejecutar `init`.
 
 ## Comandos
 
@@ -151,10 +151,10 @@ python -m drive serve
 | `login [--qr]` | Vincula la sesión de Telegram |
 | `serve` | Arranca el servidor |
 | `start` | Vincula si hace falta y arranca |
-| `status` | Muestra la cola, la última copia del índice y las esperas de Telegram |
+| `status` | Muestra la cola, la última copia de la base de datos y las esperas de Telegram |
 | `web-setup [--site URL]` | Restablece el acceso web y cierra sus sesiones |
 | `logout` | Cierra la sesión de Telegram |
-| `privacy-reset --confirm` | Vuelve a Heredado, cancela las subidas privadas incompletas, cierra las sesiones y pausa la copia del índice |
+| `privacy-reset --confirm` | Vuelve a Heredado, cancela las subidas privadas incompletas, cierra las sesiones y pausa la copia de la base de datos |
 | `purge --confirm` | Elimina de Telegram los bloques retirados hace más de 7 días |
 
 Cómo ejecutarlos:
@@ -178,7 +178,7 @@ Salvo `status`, detén el servidor antes de usar estos comandos de gestión.
 | `TD_LISTEN` | `127.0.0.1:5212` (Docker: `0.0.0.0:5212`) | Dirección y puerto de escucha. Para IPv6 usa corchetes, por ejemplo `[::1]:5212` |
 | `TD_SITE` | `http://127.0.0.1:5212` | URL pública, usada por `init` y `web-setup` |
 | `TD_TRUSTED_PROXIES` | Vacío | IP de los proxies de confianza separadas por comas |
-| `TEST_INDEX` | Vacío | Solo para pruebas. Ruta de un índice de T-Drive de prueba |
+| `TEST_INDEX` | Vacío | Solo para pruebas. Ruta de una base de datos de T-Drive de prueba |
 
 Los enlaces se abren en el origen del navegador. Usa una misma dirección para conservar las preferencias y la sesión.
 
@@ -199,24 +199,26 @@ No expongas TGVault a Internet por HTTP sin cifrar.
 
 Elige el modo en **Ajustes → Preferencias**. Todos requieren correo y contraseña. En la misma pantalla puedes cambiar la contraseña, cerrar otras sesiones y activar la verificación en dos pasos. Añade la clave TOTP al autenticador, confirma el primer código y guarda los diez códigos de recuperación. Cada uno sirve una vez.
 
-| Modo | Contenido en la cola y en Telegram | Recuperación del índice |
+| Modo | Contenido en la cola y en Telegram | Recuperación de la base de datos |
 |---|---|---|
 | Estándar | Legible. Es el valor inicial de instalaciones nuevas. | `master.key` o el archivo de recuperación vigente |
-| Aumentada | AES-256-GCM en el navegador | Archivo `.tgvault` y frase |
-| Máxima | X-Wing y AES-256-GCM en el navegador | `.tgvkey` y frase o clave dedicada original |
+| Aumentada | AES-256-GCM en el navegador | Contraseña de cifrado |
+| Máxima | X-Wing y AES-256-GCM en el navegador | Clave SSH dedicada o llave de acceso compatible con PRF |
 | Heredado | Cifrado en el servidor con AES-256-GCM | Clave del servidor y, para archivos privados anteriores, su clave privada |
 
 > **Estándar**. Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos.
 
 Las instalaciones existentes conservan su cifrado hasta que elijas un modo. El cambio se aplica a escrituras nuevas. La protección indicada en cada archivo se mantiene al moverlo, copiarlo o restaurarlo de la papelera. Para proteger un archivo anterior, vuelve a subirlo.
 
-1. Abre TGVault por HTTPS o en localhost y elige **Aumentada** o **Máxima**.
-2. En Aumentada, escribe una frase de al menos 14 caracteres, repítela y confirma tu contraseña web. Pulsa **Crear archivo de recuperación**. Guarda el archivo fuera de TGVault.
-3. En Máxima, pulsa **Crear .tgvkey** con la frase y su confirmación. También puedes abrir una clave privada OpenSSH Ed25519 dedicada sin contraseña. No reutilices una identidad de acceso ni publiques su parte pública. La combinación híbrida es X-Wing (ML-KEM-768 y X25519).
-4. Selecciona la copia guardada, escribe su frase, la contraseña web y el segundo factor si corresponde. Pulsa **Verificar y activar**. Si acabas de usar un código del autenticador, espera al siguiente.
-5. Tras recargar, usa **Abrir clave**. Mantén la pestaña abierta durante la transferencia. Para cambiar de modo o de clave abre primero la clave actual.
+En **Ajustes → Preferencias**, el modo activo aparece en azul. Pulsa **Configurar** para elegir otro o **Modificar** para gestionar el actual.
 
-En Aumentada puedes generar otra copia antes de confirmar. Solo se admite la última. Tras confirmar no podrás descargarla de nuevo ni volver a exportar esa `master.key`. Conserva también las claves de archivos antiguos. Si sales de Máxima hacia Estándar, verifica la copia anterior del servidor o prepara y abre una nueva.
+- **Aumentada**. Elige una contraseña de cifrado de al menos 14 caracteres, distinta de la de acceso. La necesitarás para abrir los archivos y recuperar la copia de Telegram.
+- **Máxima**. Usa una clave privada OpenSSH Ed25519 dedicada sin contraseña o una llave de acceso compatible con PRF. No reutilices una identidad de acceso ni publiques la parte pública de la clave SSH. Para las llaves de acceso abre TGVault por HTTPS o en `http://localhost:5212` y conserva el mismo dominio al reinstalar.
+- **Estándar**. Confirma el aviso antes de cambiar. Al salir del cifrado privado, guarda la nueva clave de recuperación de la base de datos desde Preferencias.
+
+Al cambiar de modo o de clave, abre la clave actual y confirma la contraseña de acceso y el segundo factor, si lo usas. Después de recargar la pestaña, vuelve a desbloquear el cifrado. Los archivos protegidos con versiones anteriores se pueden abrir con **Abrir con otra clave o contraseña**. Conserva los archivos `.tgvault` y `.tgvkey` antiguos y sus contraseñas.
+
+En Máxima, **Modificar → Cambiar clave** permite conservar los archivos anteriores con su protección original o migrar también los que usan la clave activa, incluidos los de la papelera. Para migrar se necesitan las dos claves, espacio local para los bloques nuevos y mantener la pestaña abierta. El navegador vuelve a cifrar los bloques. Confirma el cambio cuando termine la preparación. Comprueba los envíos con `status` y espera a que se actualice la copia en Telegram. Conserva la clave anterior mientras alguna copia la necesite.
 
 Si pierdes la clave, detén el servidor y ejecuta `privacy-reset --confirm`. La consola permite reanudar las escrituras en Heredado. Los archivos anteriores siguen necesitando su clave original. Configura otra recuperación antes de reactivar la sincronización. Consulta las [limitaciones de seguridad](SECURITY.md).
 
@@ -231,27 +233,27 @@ Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la mism
 docker compose run --rm -v "${PWD}/T-Drive_FileSystem.db:/import.db:ro" drive init --import-db /import.db
 ```
 
-El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
+La base de datos no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
 
 ## Copias de seguridad
 
-### Índice en Mensajes guardados
+### Base de datos en Mensajes guardados
 
-En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con la clave del servidor o lo sella para la clave X-Wing en Máxima. Actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
+En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra la copia para la contraseña de Aumentada o la clave de Máxima. En Estándar y Heredado usa la clave del servidor. La base de datos SQLite local sigue disponible para sincronizar con el navegador cerrado. Actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
 
 Si aparece **Descargar master.key**, confirma tu contraseña web y elige una frase de recuperación de al menos 14 caracteres. Guarda la copia cifrada y la frase por separado. Tras cambiar de modo o de clave, comprueba cuándo terminó la última sincronización antes de retirar una instalación.
 
 La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
 
-Para recuperar el índice, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
+Para recuperar la base de datos, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 
-1. TGVault busca la copia al iniciar sesión por primera vez con el índice vacío. Si encuentra varias, elige una por fecha y número de mensaje.
-2. Para Aumentada o Máxima, escribe `WEB`, arranca el servidor, entra en **Ajustes → Preferencias**, selecciona tu archivo de recuperación, escribe su frase y pulsa **Restaurar índice**. Para una clave de servidor también puedes escribir o pegar la ruta de `master.key` en la consola. Si está cifrada, introduce la contraseña de recuperación cuando la consola la pida. Las claves antiguas sin cifrar siguen siendo válidas. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
+1. TGVault busca la copia al iniciar sesión por primera vez con la base de datos vacía. Si encuentra varias, elige una por fecha y número de mensaje.
+2. Para Aumentada o Máxima, escribe `WEB`, arranca el servidor, entra en **Ajustes → Preferencias**, usa la contraseña de cifrado, clave SSH o llave de acceso original y pulsa **Restaurar base de datos**. Para copias antiguas usa el archivo de recuperación y su contraseña. Para una clave de servidor también puedes escribir o pegar la ruta de `master.key` en la consola. Si está cifrada, introduce la contraseña de recuperación cuando la consola la pida. Las claves antiguas sin cifrar siguen siendo válidas. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
 3. Si ya tenías la web abierta, recárgala. Se conservan el correo y la contraseña de la nueva instalación.
 
 Pulsa Intro sin escribir una ruta para cancelar. Puedes volver a ejecutar `login` con el servidor detenido. Escribe `NUEVA` si prefieres empezar de cero y conservar la copia anterior por separado.
 
-Si ya descargaste el índice, usa `init --restore-index ARCHIVO` y vincula la misma cuenta para completar la restauración en Preferencias. Para restaurar directamente desde la consola con una clave de servidor, añade `--master-key`. La consola pedirá la contraseña de recuperación si la clave está cifrada.
+Si ya descargaste la base de datos, usa `init --restore-index ARCHIVO` y vincula la misma cuenta para completar la restauración en Preferencias. Para restaurar directamente desde la consola con una clave de servidor, añade `--master-key`. La consola pedirá la contraseña de recuperación si la clave está cifrada.
 
 ```powershell
 .\TGVault.cmd init --restore-index "T-Drive_FileSystem.db.tgv" --master-key "master.key"
@@ -262,7 +264,7 @@ En Linux o macOS sustituye `.\TGVault.cmd` por `python -m drive`. Crea el nuevo 
 
 ### Copia completa
 
-Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene el índice, la cola, las claves y la sesión de Telegram.
+Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene la base de datos, la cola, las claves y la sesión de Telegram.
 
 Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin ejecutar `init`.
 

@@ -26,7 +26,13 @@ from aiohttp import web
 from cryptography.exceptions import InvalidTag
 
 from .account import factor, verify_factor
-from .backup import SEALED, decrypt_index, encrypt_key, install_index, restore_index
+from .backup import (
+    decrypt_index,
+    encrypt_key,
+    install_index,
+    restore_index,
+    sealed_header,
+)
 from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
@@ -176,7 +182,7 @@ async def setup(
                     or not meta(db, "index_id")
                     or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
                 ):
-                    raise ValueError("El índice de la copia no es válido")
+                    raise ValueError("La base de datos de la copia no es válida")
                 set_meta(db, "index_restore", restored)
             else:
                 configure(db, site)
@@ -444,7 +450,7 @@ class UI:
             raise web.HTTPBadRequest()
         payload = payload[16:]
         key = payload[:32]
-        sealed = archive[: len(SEALED) + 48] if archive.startswith(SEALED) else b""
+        sealed = sealed_header(archive)
         msg = SimpleNamespace(
             chat_id=meta(db, "owner"),
             raw_text=caption,
@@ -461,7 +467,9 @@ class UI:
                 install_index(root, db, plain, key, msg, digest, sealed=sealed)
                 self.gw.load_key()
             except (InvalidTag, ValueError, TypeError, KeyError, sqlite3.Error):
-                raise web.HTTPBadRequest(text="Clave o índice incorrecto") from None
+                raise web.HTTPBadRequest(
+                    text="Clave o base de datos incorrecta"
+                ) from None
             self.privacy.challenges.clear()
             self.privacy.pending = None
             self.privacy.signers.clear()
@@ -490,6 +498,11 @@ class UI:
             return await self.restore(req)
         if meta(self.db, "restore_pending") and action in ("challenge", "finish"):
             raise web.HTTPConflict()
+        if action == "block":
+            try:
+                return await self.privacy.migrate_block(req, self.gw, sid)
+            except (KeyError, ValueError):
+                raise web.HTTPBadRequest() from None
         if action == "lease":
             return private({"lease": self.privacy.lease(sid)})
         if not req.content_length or req.content_length > 16384:
@@ -498,6 +511,8 @@ class UI:
             data = await req.json()
             if not isinstance(data, dict):
                 raise web.HTTPBadRequest()
+            if action == "migrate":
+                return private(self.privacy.migration(sid, data))
             if action == "finish":
                 async with self.gw.policy_lock:
                     self.privacy.require_access(req)

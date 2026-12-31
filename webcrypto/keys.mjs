@@ -80,11 +80,64 @@ export async function unlock(source, pass) {
       256,
     ),
   );
+  return keyPair(seed, "ssh");
+}
+
+function keyPair(seed, method) {
   const pair = xwing.keygen(seed);
+  pair.method = method;
   if (pair.secretKey !== seed && pair.secretKey.buffer !== seed.buffer) seed.fill(0);
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", pair.publicKey));
-  pair.id = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+  pair.id = hex(sha256(pair.publicKey));
   return pair;
+}
+
+export async function passwordKey(password, instance) {
+  if ([...password].length < 14) throw Error("Usa al menos 14 caracteres.");
+  const input = text(password);
+  try {
+    const secret = await argon2idAsync(input, raw(instance), { t: 3, p: 4, m: 65536, dkLen: 32 });
+    try {
+      const pair = keyPair(hkdf(sha256, secret, undefined, text("TGVault/password/backup/v1"), 32), "password");
+      pair.instance = instance;
+      pair.blockKey = hkdf(sha256, secret, undefined, text("TGVault/password/files/v1"), 32);
+      return pair;
+    } finally {
+      secret.fill(0);
+    }
+  } finally {
+    input.fill(0);
+  }
+}
+
+export async function passkey(create, provider = navigator.credentials) {
+  const first = text("TGVault/passkey/v1");
+  const extensions = { prf: { eval: { first } } };
+  const unsupported = "Esta llave o navegador no admite PRF. Usa otra llave compatible o una clave SSH.";
+  const allowCredentials = [];
+  if (create) {
+    const name = "TGVault " + hex(random(4));
+    const credential = await provider.create({ publicKey: {
+      challenge: random(32), rp: { name: "TGVault" },
+      user: { id: random(32), name, displayName: name },
+      pubKeyCredParams: [-7, -257].map(alg => ({ type: "public-key", alg })),
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      extensions,
+    }});
+    if (credential?.getClientExtensionResults().prf?.enabled === false) throw Error(unsupported);
+    allowCredentials.push({ type: "public-key", id: credential.rawId });
+  }
+  // La PRF solo se usa localmente. Comprueba que la llave se puede volver a abrir.
+  const credential = await provider.get({ publicKey: {
+    challenge: random(32), userVerification: "required", allowCredentials, extensions,
+  }});
+  const result = credential?.getClientExtensionResults().prf?.results?.first;
+  if (result?.byteLength !== 32) throw Error(unsupported);
+  const bytes = new Uint8Array(result);
+  try {
+    return keyPair(hkdf(sha256, bytes, undefined, text("TGVault/passkey/X-Wing/v1"), 32), "passkey");
+  } finally {
+    bytes.fill(0);
+  }
 }
 
 // One independent KEM encapsulation per block, including retries. Bind the
@@ -102,7 +155,7 @@ export async function transform(pair, action, context, index, input) {
     if (!seal && data.length < 60) throw Error();
     const salt = seal ? random(32) : data.subarray(0, 32);
     const iv = seal ? random(12) : data.subarray(32, 44);
-    const key = hkdf(sha256, pair.secretKey, salt, aad, 32);
+    const key = hkdf(sha256, pair.blockKey || pair.secretKey, salt, aad, 32);
     try {
       return await aes(key, iv, aad, data, seal, salt);
     } finally {
@@ -196,15 +249,30 @@ async function unseal(pair, payload, info) {
   return suite.Open(key, payload.subarray(0, 1120), payload.subarray(1120), { info });
 }
 
+const headers = {
+  ssh: text("TGVault index v2\n"),
+  password: text("TGVault password v1\n"),
+  passkey: text("TGVault passkey v1\n"),
+};
+
+export function archiveInfo(archive) {
+  for (const [method, header] of Object.entries(headers)) {
+    if (header.every((v, i) => archive[i] === v)) {
+      return { method, instance: hex(archive.slice(header.length, header.length + 16)),
+        info: archive.subarray(0, header.length + 48) };
+    }
+  }
+  return { method: "legacy" };
+}
+
 export async function restore(pair, archive) {
-  const header = text("TGVault index v2\n");
+  const { info } = archiveInfo(archive);
   let body;
-  if (header.every((v, i) => archive[i] === v)) {
-    const info = archive.subarray(0, header.length + 48);
+  if (info) {
     if (hex(info.slice(-32)) !== pair.id) throw Error("La copia requiere otra clave.");
     body = await unseal(pair, archive.subarray(info.length), info);
   } else {
-    if (!pair.master) throw Error("Abre el archivo de recuperación del índice.");
+    if (!pair.master) throw Error("Abre la copia de recuperación de la base de datos.");
     body = raw(pair.master);
   }
   const payload = concatBytes(text("TGVault restore\n"), body);

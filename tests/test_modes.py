@@ -293,3 +293,64 @@ async def test_empty_standard(account):
     assert not gw.db.execute(
         "SELECT 1 FROM td_parts WHERE local IS NOT NULL"
     ).fetchone()
+
+
+@pytest.mark.asyncio
+async def test_migration_requires_active_maximum_key(account):
+    client, gw, _ = account
+    response = await client.post("/api/ui/privacy/migrate", json={"target": "f" * 64})
+    assert response.status == 403
+    assert meta(gw.db, "mode") == "standard"
+
+
+@pytest.mark.asyncio
+async def test_migration_publishes_all_or_nothing(account):
+    from aiohttp import web
+
+    from drive.gateway import sha
+    from drive.privacy import OVERHEAD, Preferences, context
+
+    _, gw, _ = account
+    db = gw.db
+    public = secrets.token_bytes(1216)
+    recipient = secrets.token_hex(32)
+    with db:
+        set_meta(db, "mode", "maximum")
+        set_meta(db, "recipient", recipient)
+    for key in ("first", "second"):
+        await gw.put(key, None, 1, secrets.token_bytes(OVERHEAD + 1))
+        with db:
+            db.execute(
+                "INSERT INTO td_private VALUES(?,?,1)", (key, context(1, recipient))
+            )
+            db.execute("INSERT INTO td_map(item,source) VALUES(?,?)", (key, key))
+    prefs = Preferences(db)
+    prefs.signers["sid", "signer"] = b"writer"
+    plan = prefs.migration("sid", {"signer": "signer", "target": sha(public)})
+    proof = {
+        "migration": plan["id"],
+        "mode": "maximum",
+        "public": public,
+        "signer": b"new",
+    }
+    for i, item in enumerate(plan["files"]):
+        with pytest.raises(web.HTTPConflict), db:
+            prefs.commit_migration(gw, "sid", proof)
+        assert (
+            db.execute("SELECT count(*) FROM td_map WHERE item=source").fetchone()[0]
+            == 2
+        )
+        (gw.spool / str(i)).write_bytes(bytes(OVERHEAD + 1))
+        with db:
+            db.execute(
+                "INSERT INTO temp.td_rekey VALUES(?,?,?,?,?,unixepoch())",
+                (item["next"], 1, OVERHEAD + 1, "a" * 64, str(i)),
+            )
+    with db:
+        prefs.commit_migration(gw, "sid", proof)
+    assert (
+        db.execute("SELECT count(*) FROM td_map WHERE item=source").fetchone()[0] == 0
+    )
+    assert {
+        row[0].split(".")[2] for row in db.execute("SELECT context FROM td_private")
+    } == {sha(public)}

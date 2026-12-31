@@ -24,7 +24,22 @@ from .gateway import master_path, sha
 from .privacy import seal
 
 SEALED = b"TGVault index v2\n"
+PREFIXES = {
+    "password": b"TGVault password v1\n",
+    "passkey": b"TGVault passkey v1\n",
+    "ssh": SEALED,
+}
+
+
+def sealed_header(archive):
+    for prefix in PREFIXES.values():
+        if archive.startswith(prefix):
+            return archive[: len(prefix) + 48]
+    return b""
+
+
 SETTINGS = (
+    "key_method",
     "initialized",
     "owner",
     "pins",
@@ -88,11 +103,12 @@ def snapshot(root, cipher, previous):
                 SETTINGS,
             )
         mode = meta(db, "mode")
-        if mode == "maximum":
+        method = meta(db, "key_method")
+        if mode == "maximum" or (mode == "enhanced" and method == "password"):
             public = bytes.fromhex(meta(db, "public"))
             if sha(public) != meta(db, "recipient"):
-                raise ValueError("Huella del índice incorrecta")
-            header = SEALED + bytes.fromhex(
+                raise ValueError("Huella de la base de datos incorrecta")
+            header = PREFIXES.get(method, SEALED) + bytes.fromhex(
                 meta(db, "index_id") + meta(db, "recipient")
             )
             master = master_path(root, db).read_bytes()
@@ -100,7 +116,7 @@ def snapshot(root, cipher, previous):
     digest = sha(plain)
     if digest == previous:
         return
-    if mode == "maximum":
+    if mode == "maximum" or (mode == "enhanced" and method == "password"):
         return digest, header + seal(public, master + plain, header)
     nonce = os.urandom(12)
     return digest, HEADER + nonce + cipher.encrypt(nonce, plain, HEADER)
@@ -172,7 +188,7 @@ async def restore_index(root, archive, master_key):
     payload = archive.read_bytes()
     plain = decrypt_index(payload, key)
     if (root / DB_NAME).exists():
-        raise ValueError("Ya existe el índice de destino")
+        raise ValueError("Ya existe la base de datos de destino")
     with closing(open_db(root)) as db:
         configure(db, "")
         install_index(root, db, plain, key, None, sha(payload), sealed=b"")
@@ -205,12 +221,14 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
     if not empty_index(db, bound=True) or (
         msg and meta(db, "owner", str(msg.chat_id)) != str(msg.chat_id)
     ):
-        raise ValueError("El índice local ha cambiado. Se cancela la restauración")
+        raise ValueError(
+            "La base de datos local ha cambiado. Se cancela la restauración"
+        )
     db.execute("ATTACH ':memory:' AS saved")
     try:
         db.deserialize(plain, name="saved")
         if db.execute("PRAGMA saved.quick_check").fetchone()[0] != "ok":
-            raise ValueError("El índice de la copia no es válido")
+            raise ValueError("La base de datos de la copia no es válida")
         if db.execute(
             "SELECT 1 FROM saved.sqlite_schema WHERE type IN ('trigger','view')"
         ).fetchone():
@@ -227,30 +245,35 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
             not re.fullmatch("[a-f0-9]{32}", settings.get("index_id", ""))
             or not settings.get("owner", "").isdecimal()
         ):
-            raise ValueError("Identificador de índice incorrecto")
+            raise ValueError("Identificador de base de datos incorrecto")
+        method = settings.get("key_method", "")
+        if method and (
+            method not in PREFIXES
+            or settings.get("mode")
+            != ("enhanced" if method == "password" else "maximum")
+        ):
+            raise ValueError("Método de cifrado no válido")
         if settings.get("mode") in ("enhanced", "maximum"):
             public = bytes.fromhex(settings.get("public", ""))
-            if len(public) != (32 if settings["mode"] == "enhanced" else 1216) or sha(
-                public
-            ) != settings.get("recipient"):
+            if len(public) != (
+                32 if settings["mode"] == "enhanced" and not method else 1216
+            ) or sha(public) != settings.get("recipient"):
                 raise ValueError("Falta la clave de verificación")
             if settings["mode"] == "enhanced" and not settings.get("export_locked"):
                 raise ValueError("Copia de recuperación sin confirmar")
-        if sealed is not None:
-            if sealed:
-                if settings.get(
-                    "mode"
-                ) != "maximum" or sealed != SEALED + bytes.fromhex(
-                    settings["index_id"] + settings["recipient"]
-                ):
-                    raise ValueError("La copia no corresponde a esta clave")
-            elif settings.get("mode") == "maximum":
-                raise ValueError("Falta el sello del índice")
+        if settings.get("mode") == "maximum" or method == "password":
+            expected = PREFIXES.get(method, SEALED) + bytes.fromhex(
+                settings["index_id"] + settings["recipient"]
+            )
+            if sealed != expected:
+                raise ValueError("La copia no corresponde a esta clave")
+        elif sealed:
+            raise ValueError("Método de recuperación incorrecto")
         if msg and (
             settings.get("owner") != str(msg.chat_id)
             or (msg.raw_text and msg.raw_text != "TGVault · " + settings["index_id"])
         ):
-            raise ValueError("El índice no corresponde a esta cuenta o mensaje")
+            raise ValueError("La base de datos no corresponde a esta cuenta o mensaje")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             pending = Path(tmp) / "master.key"
             pending.write_bytes(key)
@@ -280,7 +303,7 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
                    OR (f.mode IN ('enhanced','maximum') AND p.context IS NULL)
                    OR (f.mode IN ('standard','import') AND p.context IS NOT NULL)""").fetchone()
                 ):
-                    raise ValueError("Índice incompleto")
+                    raise ValueError("Base de datos incompleta")
                 if db.execute(
                     """SELECT 1 FROM td_formats f LEFT JOIN td_keys k USING(generation)
                     WHERE f.mode='inherited' AND (f.generation IS NULL OR (f.generation<>? AND k.wrapped IS NULL))

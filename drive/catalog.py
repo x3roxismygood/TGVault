@@ -140,12 +140,12 @@ def set_meta(db, name, value):
 def copy_index(source: Path, root: Path):
     target = root / DB_NAME
     if target.exists():
-        raise ValueError("Ya existe el índice de destino")
+        raise ValueError("Ya existe la base de datos de destino")
     with closing(
         sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
     ) as src:
         if src.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise ValueError("El índice de origen está dañado")
+            raise ValueError("La base de datos de origen está dañada")
         if src.execute(
             "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td!_%' ESCAPE '!'"
         ).fetchone()[0]:
@@ -275,7 +275,7 @@ def mapped(db):
 
 def configure(db, site):
     if meta(db, "initialized"):
-        raise ValueError("Ya existe el índice")
+        raise ValueError("Ya existe la base de datos")
     with db:
         mapped(db)
         set_meta(db, "site", site)

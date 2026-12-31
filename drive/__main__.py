@@ -31,16 +31,16 @@ def status(root):
         print("Cuenta vinculada" if meta(db, "owner") else "Cuenta sin vincular")
         saved = meta(db, "index_time")
         if meta(db, "index_sync", "1") != "1":
-            print("Sincronización del índice desactivada")
+            print("Sincronización de la base de datos desactivada")
         elif meta(db, "index_error"):
-            print("Índice pendiente · " + meta(db, "index_error"))
+            print("Copia pendiente · " + meta(db, "index_error"))
         elif saved:
             print(
-                "Última copia del índice · "
+                "Última copia de la base de datos · "
                 + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(saved)))
             )
         else:
-            print("Primera copia del índice pendiente")
+            print("Primera copia de la base de datos pendiente")
         for (
             category,
             count,
@@ -254,7 +254,7 @@ async def main():
                 restore=args.restore_index,
                 master_key=args.master_key,
             )
-            print("Índice preparado. Ejecuta login para vincular Telegram")
+            print("Base de datos preparada. Ejecuta login para vincular Telegram")
             return
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
@@ -276,7 +276,7 @@ async def main():
                     set_meta(db, "reset_pending", 1)
                     db.execute("DELETE FROM td_sessions")
                     db.execute(
-                        "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest')"
+                        "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest','key_method')"
                     )
                 print(
                     "Subidas privadas incompletas canceladas. Cifrado heredado activo. Configura la recuperación en Preferencias para volver a sincronizar."

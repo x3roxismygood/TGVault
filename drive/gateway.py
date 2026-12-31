@@ -79,6 +79,9 @@ class Gateway:
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
         self.policy_lock = asyncio.Lock()
+        db.execute("""CREATE TEMP TABLE IF NOT EXISTS td_rekey (
+            token TEXT, num INTEGER, size INTEGER, digest TEXT, local TEXT, touched INTEGER,
+            PRIMARY KEY(token,num))""")
         self.editing = 0
         self.load_key()
         self.slots = asyncio.Semaphore(2)
@@ -385,6 +388,7 @@ class Gateway:
 
     def clean(self):
         with self.db:
+            self.db.execute("DELETE FROM temp.td_rekey WHERE touched<unixepoch()-86400")
             self.db.execute("DELETE FROM td_receipts WHERE expires<=unixepoch()")
             for u in self.db.execute(
                 "SELECT * FROM td_uploads WHERE touched < unixepoch()-86400"
@@ -394,7 +398,7 @@ class Gateway:
         keep = {
             r[0]
             for r in self.db.execute(
-                "SELECT local FROM td_staging UNION SELECT local FROM td_parts"
+                "SELECT local FROM td_staging UNION SELECT local FROM td_parts UNION SELECT local FROM temp.td_rekey"
             )
         }
         for path in self.spool.iterdir():
