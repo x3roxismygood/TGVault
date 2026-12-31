@@ -44,7 +44,7 @@ function warn(text) {
   box.href = "/settings?tab=preference";
   box.setAttribute("role", "alert");
   box.style.cssText =
-    "position:fixed;bottom:20px;left:5%;max-width:90%;z-index:2000;padding:14px 20px;background:#171A1F;color:white;border:1px solid #54B6EB;border-radius:12px";
+    "position:fixed;bottom:20px;left:5%;max-width:90%;z-index:2000;padding:12px 20px;background:#171A1F;color:white;border:1px solid #199DE3;border-radius:10px";
   box.textContent = text;
   document.body.append(box);
   setTimeout(() => box.remove(), 8000);
@@ -181,59 +181,62 @@ const markup = `
 html:has(meta[name="theme-color"][content="#20242B" i]) tgv-privacy {color-scheme:dark}
 tgv-privacy {color-scheme:light;display:block;max-width:900px;font:14px/1.5 Helvetica,Arial,sans-serif}
 tgv-privacy output {white-space:pre-wrap}
-tgv-privacy strong {font-weight:600}
-tgv-privacy .box,tgv-privacy .option {margin:12px 0;border:1px solid #8794a755;border-radius:12px;padding:16px 18px}
+tgv-privacy strong {font-weight:bold}
+tgv-privacy .box,tgv-privacy .option {margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:16px}
 tgv-privacy .option {display:flex;align-items:center;gap:16px}
 tgv-privacy .option>div {flex:1}
-tgv-privacy .option>svg {align-self:flex-start;box-sizing:content-box;padding:10px;background:#8794a717;border-radius:12px;width:24px;flex-shrink:0}
-tgv-privacy h2,tgv-privacy h3 {margin:0;font:600 19px/1.5 Helvetica,Arial,sans-serif}
+tgv-privacy .option>svg {align-self:flex-start;box-sizing:content-box;padding:8px;background:light-dark(#f4f5f7,#20242b);border-radius:10px;width:24px;flex-shrink:0}
+tgv-privacy h2,tgv-privacy h3 {margin:0;font:bold 20px/1.5 Helvetica,Arial,sans-serif}
 tgv-privacy h3 {font-size:16px}
-tgv-privacy .option.on {border-color:#199de3;box-shadow:inset 0 0 0 1px #199de3;background:#199de310}
+tgv-privacy .option.on {border:2px solid #199de3;padding:15px;background:light-dark(#f4f5f7,#20242b)}
 tgv-privacy .on>svg {color:#199de3;background:#199de31f}
-tgv-privacy .active {display:block;font-size:13px;font-weight:600;color:light-dark(#006ca7,#70c9ff);margin-bottom:2px}
+tgv-privacy .active {display:block;font-size:13px;font-weight:bold;color:var(--accent);margin-bottom:4px}
 tgv-privacy .option:not(.on) .active {display:none}
-tgv-privacy dialog {color-scheme:inherit;width:min(480px,calc(100vw - 32px));border:0;border-radius:16px;background:light-dark(#fff,#20242b);color:inherit;padding:0;box-shadow:0 12px 40px #0005}
+tgv-privacy dialog {color-scheme:inherit;width:min(480px,calc(100vw - 32px));border:0;border-radius:10px;background:light-dark(#fff,#20242b);color:inherit;padding:0;box-shadow:0 12px 40px #0005}
 tgv-privacy dialog::backdrop {background:#080e1980}
 tgv-privacy dialog #security-mode {margin:0;padding:24px;border:0}
 tgv-privacy dialog .actions {justify-content:flex-end}
-tgv-privacy #previous {margin-top:22px;border-top:1px solid #8794a755;padding-top:16px}
-tgv-privacy #result:not(:empty) {position:fixed;bottom:22px;left:50%;translate:-50%;max-width:90vw;width:max-content;background:light-dark(#242930,#f4f5f7);color:light-dark(#fff,#171a1f);padding:12px 18px;border-radius:10px;box-shadow:0 5px 16px #0003;z-index:1400}
+tgv-privacy #previous {margin-top:24px;border-top:1px solid var(--line);padding-top:16px}
+tgv-privacy #result:not(:empty) {position:fixed;bottom:24px;left:50%;translate:-50%;max-width:90vw;width:max-content;background:light-dark(#20242b,#f4f5f7);color:light-dark(#fff,#171a1f);padding:12px 16px;border-radius:10px;box-shadow:0 5px 16px #0003;z-index:1400}
 @media (prefers-reduced-motion:no-preference) {
  tgv-privacy dialog[open],tgv-privacy #result:not(:empty) {animation:tgv-show .2s ease-out}
  @keyframes tgv-show {from{opacity:0;transform:translateY(12px) scale(.98)}}
 }
 tgv-privacy .option button {min-width:120px}
-tgv-privacy .option:not(.on) button,tgv-privacy #back {color:light-dark(#006ca7,#70c9ff)}
-tgv-privacy .option small {display:block;margin-top:8px;font-size:13px;opacity:.8}
+tgv-privacy .option:not(.on) button,tgv-privacy #back {color:var(--accent)}
+tgv-privacy .option small {display:block;margin-top:8px;font-size:13px;color:var(--secondary)}
 tgv-privacy .option p {margin:4px 0}
-tgv-privacy p {margin:4px 0 10px;font-size:14px;opacity:.88}
+tgv-privacy p {margin:4px 0 12px;font-size:14px}
 tgv-privacy .actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-tgv-privacy button,tgv-privacy input,tgv-privacy select {padding:9px 13px;font:inherit;color:inherit;background:transparent;border:1px solid #8794a788;border-radius:10px;max-width:100%}
+tgv-privacy button,tgv-privacy input,tgv-privacy select {min-height:44px;padding:8px 12px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;max-width:100%}
 tgv-privacy select {background:Canvas;color:CanvasText}
-tgv-privacy button,tgv-privacy summary {cursor:pointer;font-weight:500}
+tgv-privacy button,tgv-privacy summary {cursor:pointer}
+tgv-privacy summary {min-height:44px;padding:12px 0;font-weight:bold}
+tgv-privacy details.box {padding-block:4px}
+tgv-privacy label:has(input:is([type=checkbox],[type=radio])) {display:flex;align-items:center;min-height:44px}
 tgv-privacy button:hover {background:#199DE31a}
-tgv-privacy button.primary,tgv-privacy .on button {background:#54B6EB;color:#171A1F;border-color:transparent}
+tgv-privacy button.primary,tgv-privacy .on button {background:#199DE3;color:#171A1F;border-color:transparent}
 tgv-privacy button.primary:hover,tgv-privacy .on button:hover {background:#37A9E7}
 tgv-privacy button:disabled {opacity:.55;cursor:default}
 tgv-privacy [hidden],tgv-privacy[data-page]:not([data-page="standard"]) .overview,tgv-privacy[data-page]:not([data-page="standard"]) ~ * {display:none!important}
 tgv-privacy output {display:block;overflow-wrap:anywhere;font-size:14px}
 tgv-privacy output:not(:empty) {margin:12px 0}
-tgv-privacy form {margin-top:10px}
-tgv-privacy input,tgv-privacy select {margin:5px 0 12px;width:100%;box-sizing:border-box}
-tgv-privacy input[type=checkbox],tgv-privacy input[type=radio] {width:auto;margin:0 6px 0 0;accent-color:#199DE3}
+tgv-privacy form {margin-top:12px}
+tgv-privacy input,tgv-privacy select {margin:4px 0 12px;width:100%;box-sizing:border-box}
+tgv-privacy input[type=checkbox],tgv-privacy input[type=radio] {min-height:0;width:auto;margin:0 8px 0 0;accent-color:#199DE3}
 tgv-privacy #security-mode {max-width:620px}
 tgv-privacy #security-mode label {display:block}
-tgv-privacy #back {padding:6px 0;border:0;margin-bottom:10px}
-tgv-privacy #warning {border-left:3px solid #e39727;padding:10px 12px;background:#eb9a2212}
+tgv-privacy #back {padding:8px 0;border:0;margin-bottom:12px}
+tgv-privacy #warning {border-left:3px solid #e39727;padding:12px 12px;background:#eb9a2212}
 tgv-privacy #enrollment img {display:block;max-width:100%;margin:12px auto;image-rendering:pixelated}
 tgv-privacy #enrollment details {margin-bottom:12px}
-tgv-privacy #enrollment code {display:block;margin-top:6px;overflow-wrap:anywhere;user-select:all}
+tgv-privacy #enrollment code {display:block;margin-top:8px;overflow-wrap:anywhere;user-select:all}
 tgv-privacy #recovery:has(output:empty) {display:none}
 tgv-privacy #recovery output {font-family:monospace;user-select:all}
 @media(max-width:680px){
- tgv-privacy .option {flex-wrap:wrap;padding:14px;gap:10px}
+ tgv-privacy .option {flex-wrap:wrap;gap:12px}
  tgv-privacy .option button {width:100%}
- tgv-privacy .option>svg {padding:6px;width:20px}
+ tgv-privacy .option>svg {padding:8px;width:20px}
  tgv-privacy .option>div {min-width:72%}
 }
 </style>
@@ -917,7 +920,7 @@ function showFactor() {
   code.autocomplete = "one-time-code";
   code.placeholder = "Código del autenticador o de recuperación";
   code.id = "tgv-code";
-  code.style.cssText = "width:100%;padding:14px;border:1px solid #8794a788;border-radius:8px;background:transparent;color:inherit";
+  code.style.cssText = "width:100%;padding:16px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit";
   password.closest(".MuiFormControl-root")?.after(code);
 }
 

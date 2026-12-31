@@ -104,6 +104,9 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         )
         await page.goto(url)
         await page.locator("#username").wait_for(timeout=4000)
+        logo = await page.locator('img[src^="/brand/"]').bounding_box()
+        assert logo["width"] >= 180
+        assert abs(logo["x"] + logo["width"] / 2 - width / 2) <= 1
         assert await page.locator("#username").get_attribute("type") == "text"
         await page.fill("#username", username)
         assert not await page.get_by_text("Powered by", exact=True).count()
@@ -116,6 +119,36 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await page.press("#password", "Enter")
         item = page.get_by_text("Prueba.txt", exact=True).first
         await item.wait_for()
+        if mobile:
+            bar = await page.locator("header").bounding_box()
+            assert bar["y"] + bar["height"] == 844
+            await page.locator('header button[aria-label="open drawer"]').tap()
+            menu = page.locator('.MuiPopover-paper:has(img[src^="/brand/"])')
+            await menu.wait_for()
+            await playwright.expect(menu).to_have_css("opacity", "1")
+            bounds = await menu.bounding_box()
+            assert bounds["y"] + bounds["height"] <= bar["y"]
+            await page.keyboard.press("Escape")
+            upload = page.locator(".tgv-upload")
+            await upload.wait_for()
+            box = await upload.bounding_box()
+            assert box["height"] >= 44 and box["y"] + box["height"] < bar["y"]
+            async with page.expect_file_chooser() as picker:
+                await upload.tap()
+            source = tmp_path / "Movil.txt"
+            source.write_bytes(b"test")
+            await (await picker.value).set_files(source)
+            await page.get_by_text(
+                labels["uploader"]["uploaded"], exact=True
+            ).first.wait_for()
+            await page.keyboard.press("Escape")
+            await (
+                page.locator("main")
+                .get_by_text("Movil.txt", exact=True)
+                .first.wait_for()
+            )
+        else:
+            assert not await page.locator(".tgv-upload").is_visible()
         await page.locator('header img[src*="/user/avatar/owner"]').click()
         await page.get_by_role("menuitem", name=labels["login"]["logout"]).wait_for()
         assert not await page.get_by_role(
@@ -166,6 +199,9 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         assert not await page.get_by_text(settings["security"], exact=True).is_visible()
         await page.get_by_text(settings["preference"], exact=True).click()
         await page.locator("tgv-privacy").wait_for()
+        await playwright.expect(page.locator("tgv-privacy .option.on")).to_have_css(
+            "border-top-color", "rgb(25, 157, 227)"
+        )
         for key in ("themeColor", "versionRetention"):
             assert not await page.get_by_text(settings[key], exact=True).is_visible()
         for key in ("language", "timeZone", "darkMode"):
@@ -208,8 +244,8 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await page.goto(url + "/home")
         await item.wait_for()
         await (
-            page.locator("[data-rect-id]")
-            .filter(has_text="Carpeta")
+            page.locator("main")
+            .get_by_text("Carpeta", exact=True)
             .first.click(button="right")
         )
         if mobile:
@@ -223,6 +259,9 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await page.goto(f"{url}/home?path={scheme}://my/Carpeta")
         await page.get_by_text("Carpeta", exact=True).first.wait_for()
         assert parse_qs(urlsplit(page.url).query)["path"] == ["tgvault://my/Carpeta"]
+        async with page.expect_file_chooser() as picker:
+            await page.locator(".tgv-empty-upload").click()
+        await (await picker.value).set_files([])
 
         await page.goto(url + "/settings?tab=preference")
         backup = page.get_by_role(
@@ -273,8 +312,8 @@ async def test_delete_dialog(site, language, scheme, width):
         await page.fill("#password", password)
         await page.press("#password", "Enter")
         await (
-            page.locator("[data-rect-id]")
-            .filter(has_text="Prueba.txt")
+            page.locator("main")
+            .get_by_text("Prueba.txt", exact=True)
             .first.click(button="right")
         )
         labels = await (
@@ -293,6 +332,8 @@ async def test_delete_dialog(site, language, scheme, width):
             help_button = dialog.get_by_role(
                 "button", name=labels["modals"][option], exact=True
             )
+            size = await help_button.bounding_box()
+            assert min(size["height"], size["width"]) >= 44
             if width < 600:
                 await help_button.tap()
             else:

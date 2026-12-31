@@ -1,4 +1,110 @@
 <style>
+  :root {
+    --line: #DDE0E5;
+    --accent: #0B6FA6;
+    --secondary: #5C6370;
+  }
+  html:has(meta[name="theme-color"][content="#20242B" i]) {
+    --line: #323842;
+    --accent: #4DB8EE;
+    --secondary: #A7AEBA;
+  }
+  body :focus-visible, body .MuiButtonBase-root.Mui-focusVisible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  body .MuiTypography-h4 { font-size: 24px; font-weight: bold; }
+  body .MuiDialogTitle-root { font-size: 20px; font-weight: bold; }
+  body .MuiButton-root, body .MuiOutlinedInput-root { border-radius: 6px; }
+  body .MuiButton-root { min-height: 44px; min-width: 44px; box-shadow: none; }
+  body .MuiButton-textPrimary, body .MuiLink-root, body .MuiTab-root.Mui-selected { color: var(--accent); }
+  body .MuiDialog-paper { border-radius: 10px; }
+  body .MuiButton-containedPrimary, body main .MuiChip-root.MuiChip-filled:has(.MuiChip-labelSmall) {
+    color: #171A1F;
+    background-color: #199DE3;
+  }
+  body .MuiButton-containedPrimary:hover { background-color: #37A9E7; }
+  body .MuiIconButton-root { min-width: 44px; min-height: 44px; }
+  .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) {
+    position: relative;
+    justify-content: center;
+  }
+  .MuiBox-root:has(> img[src^="/brand/"]) > button { position: absolute; right: -12px; }
+  body img.MuiBox-root[src^="/brand/"] {
+    width: 208px;
+    max-width: none;
+    max-height: none;
+    height: auto;
+    object-fit: contain;
+  }
+  .MuiDrawer-paper > div:has(img[src^="/brand/"]) {
+    position: relative;
+    justify-content: center;
+    min-height: 80px;
+  }
+  :is(.MuiDrawer-paper, .MuiPopover-paper) .MuiBox-root:has(> img[src^="/brand/"]) {
+    height: auto;
+    padding: 0;
+  }
+  .MuiDrawer-paper .MuiBox-root:has(> img[src^="/brand/"]) + div {
+    position: absolute;
+    right: 0;
+    top: 0;
+  }
+  .MuiPaper-root:has(> .MuiBox-root > img[src^="/brand/"]) {
+    border: 1px solid var(--line);
+    box-shadow: none;
+    border-radius: 10px;
+  }
+  body .MuiTypography-h5:has(+ p .tgv-empty-upload) { color: var(--secondary); font-weight: bold; }
+  body .tgv-empty-upload { margin-top: 16px; }
+  @media (max-width: 599px) {
+    .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) > button {
+      right: -16px;
+      top: -12px;
+    }
+    body header.MuiAppBar-root {
+      top: auto;
+      bottom: 0;
+      padding-bottom: env(safe-area-inset-bottom);
+      border-top: 1px solid var(--line);
+    }
+    header.MuiAppBar-root .MuiToolbar-root { min-height: 56px; justify-content: space-around; }
+    header.MuiAppBar-root .MuiToolbar-root > .MuiBox-root { flex-grow: 0; }
+    header.MuiAppBar-root .MuiToolbar-root > .MuiStack-root {
+      display: contents;
+    }
+    header.MuiAppBar-root .MuiToolbar-root > .MuiStack-root > .MuiBox-root { height: auto; }
+    header.MuiAppBar-root .MuiToolbar-root button { margin: 0; }
+    .MuiPopover-paper:has(img[src^="/brand/"]) {
+      top: auto !important;
+      bottom: calc(64px + env(safe-area-inset-bottom));
+      max-height: calc(100dvh - 80px - env(safe-area-inset-bottom));
+      transform-origin: bottom left !important;
+    }
+    .MuiPopover-paper .MuiTreeItem-content { min-height: 44px; }
+    main .MuiChip-clickable.MuiChip-sizeSmall { position: relative; overflow: visible; }
+    main .MuiChip-clickable.MuiChip-sizeSmall::before {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: 44px;
+      transform: translateY(-50%);
+    }
+    /* El primer hijo reserva el hueco de la barra fija del explorador. */
+    header.MuiAppBar-root ~ main > :first-child {
+      order: 1;
+      flex: 0 0 calc(57px + env(safe-area-inset-bottom));
+    }
+    body .tgv-upload {
+      position: fixed;
+      right: 16px;
+      bottom: calc(76px + env(safe-area-inset-bottom));
+      z-index: 1050;
+      padding: 12px 16px;
+      box-shadow: 0 4px 12px #0003;
+    }
+  }
   [data-tgv-state]::after { content: " - " attr(data-tgv-state); }
   /* The explorer groups My shares and Tasks immediately after the tree.
      No Connect, remote downloads or custom pages are enabled for this account. */
@@ -31,9 +137,7 @@
   .MuiDialog-paper:has(.tgv-delete-option) {
     --panel: #20242B;
     --options: #171A1F;
-    --line: #323842;
     --info: #172F40;
-    --accent: #54B6EB;
     --message: #C6E9FF;
     background: var(--panel);
     border: 1px solid var(--line);
@@ -41,9 +145,7 @@
   html:has(meta[name="theme-color"][content="#F4F5F7" i]) .MuiDialog-paper:has(.tgv-delete-option) {
     --panel: #FFFFFF;
     --options: #F4F5F7;
-    --line: #DDE0E5;
     --info: #EAF6FD;
-    --accent: #096EAA;
     --message: #174D6B;
   }
   .MuiDialog-paper:has(.tgv-delete-option) {
@@ -62,19 +164,19 @@
     }
     & .MuiAccordionSummary-root button { background: transparent; }
     & .MuiAccordionSummary-root button:hover { background: var(--line); }
-    & .MuiAccordionDetails-root { padding: 4px 12px 10px 16px; }
+    & .MuiAccordionDetails-root { padding: 4px 12px 12px 16px; }
   }
   .tgv-delete-option {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    min-height: 42px;
+    min-height: 44px;
   }
   .tgv-delete-option button {
     display: grid;
     place-items: center;
-    flex: 0 0 36px;
-    height: 36px;
+    flex: 0 0 44px;
+    height: 44px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -96,7 +198,7 @@
   .MuiTooltip-tooltip.tgv-delete-tip {
     background: #323842;
     color: #FFFFFF;
-    padding: 9px 12px;
+    padding: 8px 12px;
     font-size: 13px;
     line-height: 1.45;
     max-width: min(280px, 85vw);

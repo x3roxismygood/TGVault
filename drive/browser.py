@@ -11,7 +11,7 @@ FRONTEND = {"name": "tgvault", "version": "4.20.0"}
 
 # El módulo principal también se importa desde otros módulos. Todos deben
 # compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
-ASSET_PREFIX = "assets/tgvault-v4/"
+ASSET_PREFIX = "assets/tgvault-v5/"
 
 DELETE_HELP = {
     "es-ES": {
@@ -34,6 +34,13 @@ def read_asset(assets, name):
     if name.startswith("locales/") and name.endswith("/application.json"):
         labels = json.loads(content)
         language = name.split("/")[1]
+        if language == "es-ES":
+            labels["fileManager"].update(
+                dropFileHere="Aún no hay archivos",
+                uploadFile="Subir archivo",
+                upload="Subir",
+                retry="Reintentar",
+            )
         if language in DELETE_HELP:
             labels["modals"].update(DELETE_HELP[language])
         else:
@@ -46,6 +53,34 @@ def read_asset(assets, name):
         content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
         if name.startswith("assets/index-"):
+            # La fila móvil ya incluye el tamaño y la fecha bajo el nombre.
+            content = content.replace(
+                b'layout:"grid",show_thumb:',
+                b'layout:matchMedia("(max-width:599px)").matches?"list":"grid",show_thumb:',
+            ).replace(
+                b"list_view_columns:[{type:on.name},",
+                b'list_view_columns:matchMedia("(max-width:599px)").matches?'
+                b"[{type:on.name}]:[{type:on.name},",
+            )
+            if b"y==kr.Empty&&l.jsx(Wwe,{})" in content:
+                content = (
+                    content.replace(
+                        b'n("fileManager.orClickUploadButton")',
+                        b"l.jsx(VaultUpload,{empty:true})",
+                    )
+                    .replace(
+                        b"y==kr.Empty&&l.jsx(Wwe,{})",
+                        b"y==kr.Empty&&l.jsx(Wwe,{}),r&&o==Ct.main&&"
+                        b"[kr.GridView,kr.ListView,kr.GalleryView].includes(y)&&l.jsx(VaultUpload,{})",
+                    )
+                    .replace(
+                        b'rg,{severity:"warning",children:[l.jsxs(qT,{children:[" ",c("application:fileManager.listError")',
+                        b'rg,{severity:"warning",action:l.jsx(Tu,{onClick:()=>r(nl(s)),'
+                        b'children:c("fileManager.retry",{defaultValue:c("fileManager.refresh")})}),'
+                        b'children:[l.jsxs(qT,{children:[" ",c("application:fileManager.listError")',
+                    )
+                    + UPLOAD_BUTTON
+                )
             content = content.replace(
                 b'id:"email",type:"email",name:"email"',
                 b'id:"username",type:"text",name:"username"',
@@ -62,6 +97,10 @@ def read_asset(assets, name):
         if name.startswith("assets/Pages-"):
             content = content.replace(b'"setting.useGravatar"', b'"fileManager.delete"')
         if name.startswith("assets/FrameManagerBundle-"):
+            content = content.replace(
+                b"K,{onClick:r=>s(en(Z.main,r))",
+                b'K,{"aria-label":t("fileManager.new"),onClick:r=>s(en(Z.main,r))',
+            )
             # El Tooltip original envuelve la casilla. Separarlo para que tocar la ayuda no la marque.
             content = (
                 re.sub(
@@ -87,6 +126,26 @@ def read_asset(assets, name):
         )
         content = content.replace(b'"assets/', b'"' + ASSET_PREFIX.encode())
     return content
+
+
+# El selector del explorador conserva la carpeta de destino y el cifrado de la subida.
+UPLOAD_BUTTON = b"""
+function VaultUpload({empty}) {
+  const {t} = ze("application");
+  const dispatch = nt();
+  const index = m.useContext(Gt);
+  const folder = be(state => state.fileManager[index]);
+  if (index !== Ct.main || !folder.list || folder.search_params || folder.current_fs === Kt.trash ||
+      !new Gs(folder.list.props.capability).enabled(_r.create_file)) return null;
+  return l.jsx(Tu, {
+    className: empty ? "tgv-empty-upload" : "tgv-upload",
+    variant: "contained", startIcon: l.jsx(kme, {}),
+    onClick: () => dispatch(iM(index, x0.File)),
+    children: t(empty ? "fileManager.uploadFile" : "fileManager.upload",
+                {defaultValue: t("fileManager.uploadFiles")})
+  });
+}
+"""
 
 
 # React, JSX y Tooltip del propio FrameManagerBundle.
