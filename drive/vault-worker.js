@@ -163,6 +163,11 @@
     const url = new URL(event.request.url),
       path = url.pathname;
     if (url.origin !== self.location.origin) return;
+    // Workbox devolvería index.html al navegar a un enlace de descarga.
+    if (path.startsWith("/content/")) {
+      event.stopImmediatePropagation();
+      return;
+    }
     const method = event.request.method;
     const chunk = /^\/api\/v4\/file\/upload\/([^/]+)\/(\d+)$/.exec(path);
     if (

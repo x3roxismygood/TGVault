@@ -119,7 +119,16 @@ async def test_settings_and_explorer(site, width, language):
         organize = page.get_by_role("menuitem", name=files["organize"])
         await organize.wait_for()
         assert not await page.get_by_text(files["moreActions"], exact=True).is_visible()
-        await page.keyboard.press("Escape")
+        if not mobile:
+            async with page.expect_download() as download:
+                await page.get_by_role(
+                    "menuitem", name=files["download"], exact=True
+                ).click()
+            assert (await (await download.value).path()).read_bytes() == b"test"
+        else:
+            await page.keyboard.press("Escape")
+        await page.goto(url + "/home")
+        await item.wait_for()
         await (
             page.locator("[data-rect-id]")
             .filter(has_text="Carpeta")
