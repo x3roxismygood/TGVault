@@ -89,16 +89,6 @@ async def test_settings_and_explorer(site, width, language):
         assert not await page.get_by_text(settings["security"], exact=True).is_visible()
         await page.get_by_text(settings["preference"], exact=True).click()
         await page.locator("tgv-privacy").wait_for()
-        backup = page.get_by_role(
-            "checkbox", name="Sincronizar la base de datos en Mensajes guardados"
-        )
-        await page.locator('tgv-privacy input[type="checkbox"]:enabled').wait_for()
-        assert await backup.is_checked()
-        async with page.expect_response("**/api/ui/privacy"):
-            await backup.uncheck()
-        await page.reload()
-        await page.locator('tgv-privacy input[type="checkbox"]:enabled').wait_for()
-        assert not await backup.is_checked()
         for key in ("themeColor", "versionRetention"):
             assert not await page.get_by_text(settings[key], exact=True).is_visible()
         for key in ("language", "timeZone", "darkMode"):
@@ -156,5 +146,18 @@ async def test_settings_and_explorer(site, width, language):
         await page.goto(f"{url}/home?path={scheme}://my/Carpeta")
         await page.get_by_text("Carpeta", exact=True).first.wait_for()
         assert parse_qs(urlsplit(page.url).query)["path"] == ["tgvault://my/Carpeta"]
+
+        await page.goto(url + "/settings?tab=preference")
+        backup = page.get_by_role(
+            "checkbox", name="Sincronizar la base de datos en Mensajes guardados"
+        )
+        await playwright.expect(backup).to_be_enabled()
+        assert await backup.is_checked()
+        async with page.expect_response("**/api/ui/privacy") as saved:
+            await backup.uncheck()
+        assert (await saved.value).ok
+        await page.reload()
+        await playwright.expect(backup).to_be_enabled()
+        assert not await backup.is_checked()
         assert not errors
         await browser.close()
