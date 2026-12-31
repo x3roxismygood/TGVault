@@ -89,6 +89,16 @@ async def test_settings_and_explorer(site, width, language):
         assert not await page.get_by_text(settings["security"], exact=True).is_visible()
         await page.get_by_text(settings["preference"], exact=True).click()
         await page.locator("tgv-privacy").wait_for()
+        backup = page.get_by_role(
+            "checkbox", name="Sincronizar la base de datos en Mensajes guardados"
+        )
+        await page.locator('tgv-privacy input[type="checkbox"]:enabled').wait_for()
+        assert await backup.is_checked()
+        async with page.expect_response("**/api/ui/privacy"):
+            await backup.uncheck()
+        await page.reload()
+        await page.locator('tgv-privacy input[type="checkbox"]:enabled').wait_for()
+        assert not await backup.is_checked()
         for key in ("themeColor", "versionRetention"):
             assert not await page.get_by_text(settings[key], exact=True).is_visible()
         for key in ("language", "timeZone", "darkMode"):

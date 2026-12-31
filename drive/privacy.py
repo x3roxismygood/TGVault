@@ -37,7 +37,7 @@ def validate(db, token, length):
 
 
 class Preferences:
-    """A settings visit authorizes only this preference for ten minutes."""
+    """A settings visit authorizes these preferences for ten minutes."""
 
     def __init__(self, db):
         self.db = db
@@ -74,21 +74,37 @@ class Preferences:
             if not request.content_length or request.content_length > 512:
                 raise web.HTTPBadRequest()
             data = await request.json()
-            current = meta(self.db, "recipient", "")
-            recipient = data.get("recipient") if isinstance(data, dict) else None
-            if not isinstance(recipient, str) or (
-                recipient and not KEY_ID.fullmatch(recipient)
-            ):
+            if not isinstance(data, dict):
                 raise web.HTTPBadRequest()
-            if data.get("previous") != current or (
-                recipient and current and current != recipient
-            ):
-                raise web.HTTPConflict()
-            if self.db.execute("SELECT 1 FROM td_uploads LIMIT 1").fetchone():
-                raise web.HTTPConflict(text="Termina o cancela las subidas pendientes.")
-            with self.db:
-                set_meta(self.db, "recipient", recipient)
+            if "index_sync" in data:
+                if len(data) != 1 or not isinstance(data["index_sync"], bool):
+                    raise web.HTTPBadRequest()
+                with self.db:
+                    set_meta(self.db, "index_sync", int(data["index_sync"]))
+            else:
+                self.set_recipient(data)
         return web.json_response(
-            {"recipient": meta(self.db, "recipient", "")},
+            {
+                "recipient": meta(self.db, "recipient", ""),
+                "index_sync": meta(self.db, "index_sync", "1") == "1",
+                "index_time": int(meta(self.db, "index_time", 0)),
+                "index_error": meta(self.db, "index_error", ""),
+            },
             headers={"Cache-Control": "no-store"},
         )
+
+    def set_recipient(self, data):
+        current = meta(self.db, "recipient", "")
+        recipient = data.get("recipient")
+        if not isinstance(recipient, str) or (
+            recipient and not KEY_ID.fullmatch(recipient)
+        ):
+            raise web.HTTPBadRequest()
+        if data.get("previous") != current or (
+            recipient and current and current != recipient
+        ):
+            raise web.HTTPConflict()
+        if self.db.execute("SELECT 1 FROM td_uploads LIMIT 1").fetchone():
+            raise web.HTTPConflict(text="Termina o cancela las subidas pendientes.")
+        with self.db:
+            set_meta(self.db, "recipient", recipient)

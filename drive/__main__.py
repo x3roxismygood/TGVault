@@ -29,6 +29,18 @@ def status(root):
     path = root / DB_NAME
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         print("Cuenta vinculada" if meta(db, "owner") else "Cuenta sin vincular")
+        saved = meta(db, "index_time")
+        if meta(db, "index_sync", "1") != "1":
+            print("Sincronización del índice desactivada")
+        elif meta(db, "index_error"):
+            print("Índice pendiente · " + meta(db, "index_error"))
+        elif saved:
+            print(
+                "Última copia del índice · "
+                + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(saved)))
+            )
+        else:
+            print("Primera copia del índice pendiente")
         for (
             category,
             count,
@@ -159,7 +171,14 @@ async def main():
     )
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
-    init.add_argument("--import-db", type=Path)
+    source = init.add_mutually_exclusive_group()
+    source.add_argument("--import-db", type=Path)
+    source.add_argument(
+        "--restore-index", type=Path, help="Copia cifrada de Mensajes guardados"
+    )
+    init.add_argument(
+        "--master-key", type=Path, help="master.key de la instalación original"
+    )
     init.add_argument("--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212"))
     sub.add_parser("web-setup").add_argument(
         "--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212")
@@ -177,6 +196,8 @@ async def main():
         "--confirm", action="store_true", required=True
     )
     args = parser.parse_args()
+    if args.action == "init" and bool(args.restore_index) != bool(args.master_key):
+        parser.error("Usa --restore-index y --master-key juntos")
     home = Path(os.getenv("TD_HOME", "state")).resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = home / "instance"
@@ -222,7 +243,15 @@ async def main():
                     "Acceso web actualizado. Se han cerrado las sesiones web anteriores"
                 )
                 return
-            await setup(home, email, password, args.site, args.import_db)
+            await setup(
+                home,
+                email,
+                password,
+                args.site,
+                args.import_db,
+                restore=args.restore_index,
+                master_key=args.master_key,
+            )
             print("Índice preparado. Ejecuta login para vincular Telegram")
             return
         with closing(open_db(root)) as db:

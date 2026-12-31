@@ -95,11 +95,11 @@ XMLHttpRequest.prototype.open = function (method, url, ...options) {
   return open.call(this, method, url, ...options);
 };
 
-async function policy(recipient) {
+async function policy(changes) {
   const res = await fetch("/api/ui/privacy", {
-    method: recipient === undefined ? "GET" : "PUT",
+    method: changes ? "PUT" : "GET",
     headers: { "X-TGV-Preference": "1", "Content-Type": "application/json" },
-    body: recipient === undefined ? undefined : JSON.stringify({ recipient, previous: active }),
+    body: JSON.stringify(changes),
   });
   if (!res.ok)
     throw Error(
@@ -107,8 +107,16 @@ async function policy(recipient) {
         ? "Termina las subidas pendientes y recarga Preferencias."
         : "Recarga Preferencias para renovar el acceso.",
     );
-  active = (await res.json()).recipient;
+  const settings = await res.json();
+  active = settings.recipient;
   localStorage.setItem(pref, active);
+  const sync = panel.querySelector("[name=index_sync]");
+  sync.checked = settings.index_sync;
+  sync.disabled = false;
+  const last = settings.index_time
+    ? "Última copia confirmada · " + new Date(settings.index_time * 1000).toLocaleString()
+    : sync.checked ? "Primera copia pendiente." : "";
+  panel.querySelector("#index-time").textContent = (sync.checked && settings.index_error) || last;
 }
 
 const markup = `
@@ -129,6 +137,7 @@ tgv-privacy output {display:block;overflow-wrap:anywhere;font-size:13px}
 tgv-privacy output:not(:empty) {margin-top:10px}
 tgv-privacy form {margin-top:10px}
 tgv-privacy input {margin-bottom:8px;width:100%;box-sizing:border-box}
+tgv-privacy input[type=checkbox] {width:auto;margin:0 6px 0 0;accent-color:#199DE3}
 </style>
 <strong>Cifrado de archivos</strong>
 <div class="box">
@@ -150,6 +159,11 @@ tgv-privacy input {margin-bottom:8px;width:100%;box-sizing:border-box}
 <button type="button" data-op="cancel">Cancelar</button></div>
 </form>
 <output aria-live="polite"></output>
+</div>
+<div class="box">
+<label><input type="checkbox" name="index_sync" checked disabled><strong>Sincronizar la base de datos en Mensajes guardados</strong></label>
+<p>Se actualiza el mismo archivo cifrado en Telegram. Guarda master.key por separado para poder restaurarlo. Desmarcar esta opción conserva la última copia.</p>
+<span id="index-time" aria-live="polite"></span>
 </div>`;
 
 function render() {
@@ -192,6 +206,18 @@ async function mount(stack) {
   const form = node.querySelector("form"),
     out = node.querySelector("output");
   const { key, pass, repeat } = form.elements;
+  const sync = node.querySelector("[name=index_sync]");
+  sync.onchange = async () => {
+    sync.disabled = true;
+    try {
+      await policy({ index_sync: sync.checked });
+      render();
+    } catch (err) {
+      sync.checked = !sync.checked;
+      sync.disabled = false;
+      node.querySelector("#index-time").textContent = err.message;
+    }
+  };
   let creating = false;
   function close() {
     form.reset();
@@ -212,7 +238,7 @@ async function mount(stack) {
           )
         )
           return;
-        await policy(op === "activate" ? pair.id : "");
+        await policy({ recipient: op === "activate" ? pair.id : "", previous: active });
         out.textContent = active
           ? "Cifrado privado activo. Conserva una copia segura de la clave y su frase."
           : "Cifrado privado desactivado para nuevas subidas.";

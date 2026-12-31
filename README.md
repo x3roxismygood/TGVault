@@ -146,10 +146,11 @@ python -m drive serve
 | Comando | Descripción |
 |---|---|
 | `init [--import-db RUTA] [--site URL]` | Crea la instalación y la cuenta web |
+| `init --restore-index ARCHIVO --master-key CLAVE` | Recupera el índice de Telegram en una instalación nueva |
 | `login [--qr]` | Vincula la sesión de Telegram |
 | `serve` | Arranca el servidor |
 | `start` | Vincula si hace falta y arranca |
-| `status` | Muestra la cola y las esperas de Telegram |
+| `status` | Muestra la cola, la última copia del índice y las esperas de Telegram |
 | `web-setup [--site URL]` | Restablece el acceso web y cierra sus sesiones |
 | `logout` | Cierra la sesión de Telegram |
 | `privacy-reset --confirm` | Desactiva el cifrado privado para nuevas subidas y cancela las privadas incompletas |
@@ -234,6 +235,23 @@ docker compose run --rm -v "${PWD}/T-Drive_FileSystem.db:/import.db:ro" drive in
 El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
 
 ## Copias de seguridad
+
+### Índice en Mensajes guardados
+
+En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con `instance/master.key` y actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
+
+Guarda `master.key` fuera de Telegram. La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
+
+Para recuperar el índice, detén la instancia anterior y descarga el archivo de Mensajes guardados. Ejecuta estos comandos en la instalación nueva antes del primer arranque.
+
+```powershell
+.\TGVault.cmd init --restore-index "T-Drive_FileSystem.db.tgv" --master-key "master.key"
+.\TGVault.cmd start
+```
+
+En Linux o macOS sustituye `.\TGVault.cmd` por `python -m drive`. Crea el nuevo acceso web y vincula la misma cuenta de Telegram. Si ya existe una instalación en `TD_HOME`, se conserva y se cancela la restauración. Mantén una sola instancia activa.
+
+### Copia completa
 
 Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene el índice, la cola, las claves y la sesión de Telegram.
 

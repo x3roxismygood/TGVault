@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import secrets
+import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -8,8 +10,10 @@ from contextlib import asynccontextmanager
 import qrcode
 from telethon import TelegramClient, errors
 
-from .catalog import meta, set_meta
+from .backup import snapshot
+from .catalog import DB_NAME, meta, set_meta, sync
 from .console import prompt
+from .gateway import sha
 
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
@@ -208,6 +212,57 @@ class Telegram:
                 raise OSError("Telegram no confirmó el tamaño")
             return msg.id, msg.document.id
 
+    async def save_index(self, payload):
+        async with self.transfer():
+            marker = meta(self.db, "index_id")
+            caption = "TGVault · " + marker
+            message = meta(self.db, "index_message")
+            name = DB_NAME + ".tgv"
+            if message:
+                msg = await self.client.get_messages("me", ids=int(message))
+            else:
+                # Tras restaurar el índice o perder la respuesta del primer envío.
+                matches = await self.client.get_messages("me", search=marker, limit=2)
+                if len(matches) > 1:
+                    raise TelegramInputError("Hay varias copias del índice en Telegram")
+                msg = matches[0] if matches else None
+            if meta(self.db, "index_sync", "1") != "1":
+                return
+            file = io.BytesIO(payload)
+            file.name = name
+            if msg:
+                if (
+                    msg.chat_id != self.owner
+                    or msg.raw_text != caption
+                    or not msg.document
+                    or msg.file.name != name
+                ):
+                    raise TelegramInputError("El mensaje del índice ha cambiado")
+                restored = meta(self.db, "index_restore")
+                if restored:
+                    original = await self.client.download_media(msg, file=bytes)
+                    if not original or sha(original) != restored:
+                        raise TelegramInputError(
+                            "La copia de Telegram es distinta de la restaurada"
+                        )
+                    with self.db:
+                        set_meta(self.db, "index_message", msg.id)
+                        self.db.execute(
+                            "DELETE FROM td_meta WHERE name='index_restore'"
+                        )
+                    if meta(self.db, "index_sync", "1") != "1":
+                        return
+                saved = await self.client.edit_message(
+                    "me", msg.id, text=caption, file=file, force_document=True
+                )
+            else:
+                saved = await self.client.send_file(
+                    "me", file, caption=caption, force_document=True, silent=True
+                )
+            if not saved or not saved.document or saved.document.size != len(payload):
+                raise OSError("Telegram no confirmó el índice")
+            return saved.id
+
     async def resolve(self, part):
         msg = await self.client.get_messages("me", ids=part["message"])
         if not msg or msg.chat_id != self.owner or not msg.file:
@@ -317,7 +372,63 @@ async def upload_one(gw):
     return True
 
 
+async def sync_index(gw):
+    db = gw.db
+    if (
+        meta(db, "index_sync", "1") != "1"
+        or int(meta(db, "wait_until", 0)) > time.time()
+    ):
+        return
+    if not meta(db, "index_id"):
+        with db:
+            set_meta(db, "index_id", secrets.token_hex(16))
+    sync(db)
+    copy = await asyncio.to_thread(
+        snapshot, gw.spool.parent, gw.cipher, meta(db, "index_digest")
+    )
+    if not copy:
+        return
+    digest, payload = copy
+    message = await gw.remote.save_index(payload)
+    if message:
+        with db:
+            set_meta(db, "index_message", message)
+            set_meta(db, "index_digest", digest)
+            set_meta(db, "index_time", int(time.time()))
+            db.execute(
+                "DELETE FROM td_meta WHERE name IN ('index_restore','index_error')"
+            )
+
+
 async def worker(gw):
+    last = -1
+    retry = 0
     while gw.remote.client.is_connected():
         sent = await upload_one(gw)
+        if (
+            not sent
+            and time.monotonic() >= retry
+            and last != gw.db.total_changes
+            and time.time() >= int(meta(gw.db, "wait_until", 0))
+        ):
+            changes = gw.db.total_changes
+            try:
+                await sync_index(gw)
+            except AUTH_ERRORS:
+                raise
+            except TelegramInputError as exc:
+                with gw.db:
+                    set_meta(gw.db, "index_error", exc)
+                print(f"Índice sin sincronizar. {exc}.", flush=True)
+                last = gw.db.total_changes
+                retry = time.monotonic() + 60
+            except (OSError, sqlite3.Error, errors.RPCError, ValueError) as exc:
+                print(
+                    f"Índice pendiente ({type(exc).__name__}). Se reintentará automáticamente.",
+                    flush=True,
+                )
+                retry = time.monotonic() + 60
+            else:
+                last = changes
+                retry = time.monotonic() + 30
         await asyncio.sleep(2 if sent else 1)

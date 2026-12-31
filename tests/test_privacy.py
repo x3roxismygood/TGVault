@@ -43,6 +43,17 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
             )
             await api("GET", "user/setting")
             assert (await client.get(privacy)).status == 401
+            assert (await (await client.get(privacy, headers=headers)).json())[
+                "index_sync"
+            ]
+            for enabled in (False, True):
+                async with client.put(
+                    privacy, headers=headers, json={"index_sync": enabled}
+                ) as res:
+                    assert (await res.json())["index_sync"] is enabled
+            assert (
+                await client.put(privacy, headers=headers, json={"index_sync": "0"})
+            ).status == 400
             recipient = secrets.token_hex(32)
 
             async def setting(old, new):

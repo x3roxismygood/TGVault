@@ -22,6 +22,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
+from .backup import restore_index
 from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
@@ -135,7 +136,7 @@ def credentials(db, email, password, site):
     with db:
         # Older installations mirrored the explorer into td_map. An imported
         # display name must not hide a rename made after that original import.
-        if not meta(db, "password"):
+        if not meta(db, "password") and not meta(db, "index_id"):
             db.execute("""UPDATE td_map SET display_name=(
               SELECT Name FROM FSitems WHERE Id=td_map.item)
               WHERE item!='0' AND EXISTS (SELECT 1 FROM FSitems
@@ -150,17 +151,31 @@ def credentials(db, email, password, site):
         db.execute("DELETE FROM td_sessions")
 
 
-async def setup(home, email, password, site, source=None):
+async def setup(
+    home, email, password, site, source=None, *, restore=None, master_key=None
+):
     if (home / "instance").exists():
         raise ValueError("Ya existe una instancia. Se ha conservado")
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         root = Path(tmp) / "init"
         root.mkdir()
-        if source:
-            copy_index(source, root)
-        (root / "master.key").write_bytes(secrets.token_bytes(32))
+        if restore:
+            restored = restore_index(root, restore, master_key)
+        else:
+            if source:
+                copy_index(source, root)
+            (root / "master.key").write_bytes(secrets.token_bytes(32))
         with closing(open_db(root)) as db:
-            configure(db, site)
+            if restore:
+                if (
+                    not meta(db, "owner")
+                    or not meta(db, "index_id")
+                    or db.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+                ):
+                    raise ValueError("El índice de la copia no es válido")
+                set_meta(db, "index_restore", restored)
+            else:
+                configure(db, site)
             credentials(db, email, password, site)
         root.rename(home / "instance")
 

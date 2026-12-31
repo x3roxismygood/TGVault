@@ -12,6 +12,7 @@ node_modules/
 *.pem
 *.openssh
 *.tgvkey
+*.tgv
 .venv/
 .env*
 !.env.example
