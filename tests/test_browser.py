@@ -5,6 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import pytest_asyncio
 
+from drive.backup import decrypt_key
 from drive.catalog import create, open_db, set_meta
 from drive.tgvault import running, setup
 
@@ -163,12 +164,25 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
             timeout=5000
         )
         await page.get_by_label("Contraseña web", exact=True).fill(password)
+        phrase = secrets.token_hex(16)
+        await page.get_by_label("Contraseña de recuperación", exact=True).fill(
+            phrase, timeout=5000
+        )
+        repeat = page.get_by_label("Repetir contraseña de recuperación", exact=True)
+        await repeat.fill(phrase + "x")
+        await page.get_by_role("button", name="Confirmar descarga").click()
+        await page.get_by_text(
+            "Las contraseñas de recuperación no coinciden."
+        ).wait_for()
+        await repeat.fill(phrase)
         async with page.expect_download() as exported:
             await page.get_by_role("button", name="Confirmar descarga").click()
         key = await exported.value
         assert key.suggested_filename == "master.key"
-        assert (await key.path()).read_bytes() == (
-            tmp_path / "instance/master.key"
-        ).read_bytes()
+        encrypted = (await key.path()).read_bytes()
+        assert (
+            decrypt_key(encrypted, phrase)
+            == (tmp_path / "instance/master.key").read_bytes()
+        )
         assert not errors
         await browser.close()

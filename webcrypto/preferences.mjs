@@ -178,8 +178,10 @@ tgv-privacy input[type=checkbox] {width:auto;margin:0 6px 0 0;accent-color:#199D
 <p>Necesitarás master.key para restaurar el índice y abrir los archivos estándar. Guárdala fuera de Telegram, en un lugar seguro.</p>
 <button type="button" id="download-master">Descargar master.key</button>
 <form hidden id="master-key" method="post">
-<p>La clave se descarga sin cifrar. Confirma tu contraseña web de TGVault.</p>
+<p>Confirma tu contraseña web y elige una contraseña de recuperación de al menos 14 caracteres. La necesitarás para abrir esta copia.</p>
 <input type="password" name="password" aria-label="Contraseña web" placeholder="Contraseña web" autocomplete="current-password" required>
+<input type="password" name="recovery" aria-label="Contraseña de recuperación" placeholder="Contraseña de recuperación" autocomplete="new-password" required>
+<input type="password" name="confirm" aria-label="Repetir contraseña de recuperación" placeholder="Repetir contraseña de recuperación" autocomplete="new-password" required>
 <div class="actions"><button type="submit" class="primary">Confirmar descarga</button>
 <button type="reset">Cancelar</button></div>
 </form>
@@ -246,12 +248,23 @@ async function mount(stack) {
   };
   master.onsubmit = async (e) => {
     e.preventDefault();
+    const { password, recovery, confirm } = master.elements;
+    if ([...recovery.value].length < 14) {
+      notice.textContent = "Usa al menos 14 caracteres para la contraseña de recuperación.";
+      recovery.focus();
+      return;
+    }
+    if (recovery.value !== confirm.value) {
+      notice.textContent = "Las contraseñas de recuperación no coinciden.";
+      confirm.focus();
+      return;
+    }
     const buttons = master.querySelectorAll("button");
     for (const button of buttons) button.disabled = true;
     notice.textContent = "";
     try {
-      const body = JSON.stringify({ password: master.elements.password.value });
-      master.elements.password.value = "";
+      const body = JSON.stringify({ password: password.value, passphrase: recovery.value });
+      password.value = recovery.value = confirm.value = "";
       const res = await fetch("/api/ui/privacy/master.key", {
         method: "POST",
         headers: { "X-TGV-Preference": "1", "Content-Type": "application/json" },
@@ -264,9 +277,12 @@ async function mount(stack) {
       if (res.status === 429) throw Error("Demasiados intentos. Espera un minuto.");
       if (!res.ok) throw Error("No se pudo descargar la clave.");
       const blob = await res.blob();
-      if (blob.size !== 32) throw Error("La clave no es válida.");
+      const header = "TGVault master.key v1\n";
+      if ((await blob.slice(0, header.length).text()) !== header)
+        throw Error("No se recibió una copia cifrada de master.key. Actualiza TGVault.");
       download(blob, "master.key");
       master.reset();
+      notice.textContent = "Guarda la contraseña de recuperación por separado de master.key.";
     } catch (err) {
       notice.textContent = err.message;
     } finally {

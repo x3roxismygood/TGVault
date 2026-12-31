@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import ClientSession, CookieJar
 
+from drive import backup
 from drive.catalog import open_db
 from drive.privacy import OVERHEAD
 from drive.telegram import upload_one
@@ -20,6 +21,7 @@ async def test_download_master_key(tmp_path, monkeypatch, unused_tcp_port):
     await setup(tmp_path, email, password, site)
     root = tmp_path / "instance"
     url = site + "/api/ui/privacy/master.key"
+    phrase = "copia ñ " + secrets.token_hex(16)
     headers = {"X-TGV-Preference": "1", "Origin": site}
     with closing(open_db(root)) as db:
         async with (
@@ -27,9 +29,11 @@ async def test_download_master_key(tmp_path, monkeypatch, unused_tcp_port):
             ClientSession(cookie_jar=CookieJar(unsafe=True)) as client,
         ):
 
-            async def download(secret, **options):
+            async def download(secret, recovery=phrase, **options):
                 return await client.post(
-                    url, headers={**headers, **options}, json={"password": secret}
+                    url,
+                    headers={**headers, **options},
+                    json={"password": secret, "passphrase": recovery},
                 )
 
             assert (await download(password)).status == 401
@@ -51,13 +55,22 @@ async def test_download_master_key(tmp_path, monkeypatch, unused_tcp_port):
                 await download(password, Origin="http://drive.test", Host="drive.test")
             ).status == 403
             assert (await download("incorrecta")).status == 403
+            assert (
+                await client.post(url, headers=headers, json={"password": password})
+            ).status == 400
+            assert (await download(password, "corta")).status == 400
             async with await download(password) as res:
                 assert (
                     res.status == 200 and res.content_type == "application/octet-stream"
                 )
                 assert res.content_disposition.filename == "master.key"
                 assert "no-store" in res.headers["Cache-Control"]
-                assert await res.read() == (root / "master.key").read_bytes()
+                encrypted = await res.read()
+                raw = (root / "master.key").read_bytes()
+                assert raw not in encrypted and phrase.encode() not in encrypted
+                assert backup.decrypt_key(encrypted, phrase) == raw
+            async with await download(password) as res:
+                assert await res.read() != encrypted
             with db:
                 db.execute("DELETE FROM td_sessions")
             assert (await download(password)).status == 401

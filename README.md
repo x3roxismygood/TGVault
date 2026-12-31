@@ -241,19 +241,21 @@ El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o 
 
 En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con `instance/master.key` y actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
 
-En **Ajustes → Preferencias → Descargar master.key**, confirma tu contraseña web. Usa HTTPS o abre TGVault desde localhost. El archivo se descarga sin cifrar. Guárdalo en un lugar seguro fuera de Telegram.
+En **Ajustes → Preferencias → Descargar master.key**, confirma tu contraseña web y elige una contraseña de recuperación de al menos 14 caracteres. Usa HTTPS o abre TGVault desde localhost. El servidor cifra la copia antes de enviarla y no guarda la contraseña de recuperación.
+
+Guarda el archivo y la contraseña por separado. Sin esa contraseña no podrás abrir la copia. Si todavía tienes acceso al servidor, puedes descargar otra con una contraseña nueva. La clave interna de la instalación no cambia y las descargas anteriores siguen funcionando con su contraseña original.
 
 La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
 
 Para recuperar el índice, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 
 1. TGVault busca la copia al iniciar sesión por primera vez con el índice vacío. Si encuentra varias, elige una por fecha y número de mensaje.
-2. Escribe o pega la ruta del archivo `master.key` original. La copia se descarga automáticamente y la clave se lee en tu equipo. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
+2. Escribe o pega la ruta de `master.key`. Si está cifrada, introduce la contraseña de recuperación cuando la consola la pida. Las claves antiguas sin cifrar siguen siendo válidas. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
 3. Si ya tenías la web abierta, recárgala. Se conservan el correo y la contraseña de la nueva instalación.
 
 Pulsa Intro sin escribir una ruta para cancelar. Puedes volver a ejecutar `login` con el servidor detenido. Escribe `NUEVA` si prefieres empezar de cero y conservar la copia anterior por separado.
 
-Si ya descargaste la copia, también puedes restaurarla al crear la instalación.
+Si ya descargaste el índice, también puedes restaurarlo al crear la instalación. La consola pedirá la contraseña de recuperación si la clave está cifrada.
 
 ```powershell
 .\TGVault.cmd init --restore-index "T-Drive_FileSystem.db.tgv" --master-key "master.key"

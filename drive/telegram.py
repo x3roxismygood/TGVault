@@ -12,7 +12,7 @@ from pathlib import Path
 import qrcode
 from telethon import TelegramClient, errors, types
 
-from .backup import decrypt_index, empty_index, install_index, snapshot
+from .backup import decrypt_index, empty_index, install_index, read_master_key, snapshot
 from .catalog import DB_NAME, meta, set_meta, sync
 from .console import prompt
 from .gateway import sha
@@ -146,13 +146,12 @@ async def recover_index(root, db, client, owner):
             raise TelegramInputError("Restauración cancelada")
         try:
             path = Path(answer.strip("\"'")).expanduser()
-            if not path.is_file() or path.stat().st_size != 32:
-                print("Elige el archivo master.key original.")
-                continue
-            key = path.read_bytes()
+            key = await read_master_key(path)
         except OSError:
             print("No se pudo leer master.key. Comprueba la ruta y el archivo.")
             continue
+        except ValueError as exc:
+            raise TelegramInputError(str(exc)) from None
         if payload is None:
             payload = await client.download_media(msg, file=bytes)
             if not payload or len(payload) != msg.document.size:

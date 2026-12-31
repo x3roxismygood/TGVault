@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telethon import errors
 
 from drive import __main__ as cli
-from drive import telegram
+from drive import backup, telegram
 from drive.backup import restore_index, snapshot
 from drive.catalog import DB_NAME, create, meta, move, open_db, set_meta
 from drive.files import resolve
@@ -95,6 +95,41 @@ async def test_restore_on_first_login(login, monkeypatch, start):
         client.download_media.assert_awaited_once()
         client.send_file.assert_not_awaited()
         client.edit_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restore_encrypted_key(login, tmp_path, monkeypatch):
+    root, client, key = login
+    phrase = " una contraseña con espacios "
+    exported = tmp_path / "master.key"
+    raw = key.read_bytes()
+    encrypted = backup.encrypt_key(raw, phrase)
+    exported.write_bytes(encrypted)
+    damaged = encrypted[:-1] + bytes([encrypted[-1] ^ 1])
+    with pytest.raises(ValueError):
+        backup.decrypt_key(damaged, phrase)
+    ask = AsyncMock(side_effect=["incorrecta", phrase])
+    monkeypatch.setattr(backup, "prompt", ask)
+    telegram.prompt.side_effect = [str(tmp_path / "missing.key"), str(exported)]
+    with closing(open_db(root)) as db:
+        async with telegram.connect(root, db, "login"):
+            assert resolve(db, "tgvault://my/Recuperada")
+            assert (root / "master.key").read_bytes() == raw
+    assert ask.await_count == 2
+    assert all(call.kwargs["secret"] for call in ask.await_args_list)
+    assert exported.read_bytes() == encrypted
+    archive = tmp_path / "index.tgv"
+    archive.write_bytes(client.download_media.return_value)
+    home = tmp_path / "manual"
+    home.mkdir()
+    args = home, "new@example.org", secrets.token_hex(16), "http://localhost"
+    ask.side_effect = ["incorrecta", ""]
+    with pytest.raises(ValueError, match="cancelada"):
+        await setup(*args, restore=archive, master_key=exported)
+    assert not (home / "instance").exists()
+    ask.side_effect = [phrase]
+    await setup(*args, restore=archive, master_key=exported)
+    assert (home / "instance/master.key").read_bytes() == raw
 
 
 @pytest.mark.asyncio
@@ -220,7 +255,7 @@ async def test_saved_index(tmp_path):
         key = root / "master.key"
         preview = tmp_path / "preview"
         preview.mkdir()
-        restore_index(preview, archive, key)
+        await restore_index(preview, archive, key)
         with closing(open_db(preview)) as saved:
             assert not saved.execute("SELECT 1 FROM td_sessions").fetchone()
             for name in ("password", "salt", "email"):

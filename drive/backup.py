@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sqlite3
 import tempfile
@@ -6,11 +7,16 @@ from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 from .catalog import DB_NAME, SCHEMA, meta, set_meta
+from .console import prompt
 from .gateway import sha
 
 HEADER = b"TGVault index v1\n"
+KEY_HEADER = b"TGVault master.key v1\n"
+# Cabecera, sal, nonce, clave y etiqueta de autenticación.
+KEY_SIZE = len(KEY_HEADER) + 16 + 12 + 32 + 16
 TABLES = (
     "FSitems",
     "td_map",
@@ -74,8 +80,55 @@ def decrypt_index(payload, key):
         ) from None
 
 
-def restore_index(root, archive, master_key):
-    key = master_key.read_bytes()
+def key_cipher(passphrase, salt):
+    kdf = Argon2id(salt=salt, length=32, iterations=3, lanes=4, memory_cost=65536)
+    return AESGCM(kdf.derive(passphrase.encode()))
+
+
+def encrypt_key(key, passphrase):
+    salt, nonce = os.urandom(16), os.urandom(12)
+    sealed = key_cipher(passphrase, salt).encrypt(nonce, key, KEY_HEADER)
+    return KEY_HEADER + salt + nonce + sealed
+
+
+def decrypt_key(payload, passphrase):
+    start = len(KEY_HEADER)
+    if len(payload) != KEY_SIZE or not payload.startswith(KEY_HEADER):
+        raise ValueError("Archivo master.key no válido")
+    salt = payload[start : start + 16]
+    nonce = payload[start + 16 : start + 28]
+    try:
+        return key_cipher(passphrase, salt).decrypt(
+            nonce, payload[start + 28 :], KEY_HEADER
+        )
+    except InvalidTag:
+        raise ValueError("Contraseña incorrecta o archivo master.key dañado") from None
+
+
+async def read_master_key(path):
+    if not path.is_file():
+        raise OSError("Selecciona el archivo master.key")
+    with path.open("rb") as file:
+        payload = file.read(KEY_SIZE + 1)
+    if len(payload) == 32 and not payload.startswith(KEY_HEADER):
+        return payload
+    if len(payload) != KEY_SIZE or not payload.startswith(KEY_HEADER):
+        raise OSError("Archivo master.key no válido")
+    while True:
+        phrase = await prompt(
+            "Contraseña de recuperación de master.key (Intro para cancelar) > ",
+            secret=True,
+        )
+        if not phrase:
+            raise ValueError("Restauración cancelada")
+        try:
+            return await asyncio.to_thread(decrypt_key, payload, phrase)
+        except ValueError as exc:
+            print(exc)
+
+
+async def restore_index(root, archive, master_key):
+    key = await read_master_key(master_key)
     payload = archive.read_bytes()
     plain = decrypt_index(payload, key)
     (root / DB_NAME).write_bytes(plain)

@@ -22,7 +22,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
-from .backup import restore_index
+from .backup import encrypt_key, restore_index
 from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
@@ -160,7 +160,7 @@ async def setup(
         root = Path(tmp) / "init"
         root.mkdir()
         if restore:
-            restored = restore_index(root, restore, master_key)
+            restored = await restore_index(root, restore, master_key)
         else:
             if source:
                 copy_index(source, root)
@@ -351,20 +351,25 @@ class UI:
         if not req.content_length or req.content_length > 4096:
             raise web.HTTPBadRequest()
         try:
-            password = (await req.json())["password"]
+            data = await req.json()
+            password = data["password"]
+            phrase = data["passphrase"]
         except (ValueError, KeyError, TypeError):
             raise web.HTTPBadRequest() from None
+        if not isinstance(phrase, str) or len(phrase) < 14:
+            raise web.HTTPBadRequest()
         if not isinstance(password, str) or not await self.check_password(
             req, meta(self.db, "email"), password
         ):
             raise web.HTTPForbidden()
-        # La sesión puede cerrarse mientras se comprueba la contraseña.
-        self.privacy.require_access(req)
         key = (self.gw.spool.parent / "master.key").read_bytes()
         if len(key) != 32:
             raise web.HTTPInternalServerError()
+        encrypted = await asyncio.to_thread(encrypt_key, key, phrase)
+        # La sesión puede cerrarse durante el cifrado.
+        self.privacy.require_access(req)
         return web.Response(
-            body=key,
+            body=encrypted,
             content_type="application/octet-stream",
             headers={
                 "Content-Disposition": 'attachment; filename="master.key"',
