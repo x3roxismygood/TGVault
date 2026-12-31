@@ -5,7 +5,11 @@
     "test": "node --test keys.test.mjs worker.test.mjs"
   },
   "dependencies": {
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "@noble/post-quantum": "0.8.2",
+    "@panva/hpke-noble": "1.1.9",
+    "hpke": "1.1.10",
     "micro-key-producer": "0.11.0"
   },
   "devDependencies": {
