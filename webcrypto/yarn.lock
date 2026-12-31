@@ -132,10 +132,22 @@
   resolved "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz#b21affb804cc167c133d95f45b3a1dc1323b9a87"
   integrity sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==
 
-"@noble/ciphers@2.5.0":
+"@noble/ciphers@2.4.0":
+  version "2.4.0"
+  resolved "https://registry.npmjs.org/@noble/ciphers/-/ciphers-2.4.0.tgz#04cf9e0f1cd3d521e8e5ca92dc0c02238180f676"
+  integrity sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==
+
+"@noble/ciphers@2.5.0", "@noble/ciphers@^2.4.0":
   version "2.5.0"
   resolved "https://registry.npmjs.org/@noble/ciphers/-/ciphers-2.5.0.tgz#375b8d9c5fb73c2d7a7333d4ed3f942ef193ee46"
   integrity sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww==
+
+"@noble/curves@2.4.0":
+  version "2.4.0"
+  resolved "https://registry.npmjs.org/@noble/curves/-/curves-2.4.0.tgz#367c869bfd790c3a2248152562f255b5f8898b74"
+  integrity sha512-P4/62zrgfH33CneE3Dn4WhJVA22YUU0eR51wKIan4NVRvwsA0YnPTwWGpNbpuacSujmSFLvyzpyuR30+fbq2Ew==
+  dependencies:
+    "@noble/hashes" "2.4.0"
 
 "@noble/curves@2.5.0":
   version "2.5.0"
@@ -144,19 +156,24 @@
   dependencies:
     "@noble/hashes" "2.5.0"
 
-"@noble/curves@2.5.2":
+"@noble/curves@2.5.2", "@noble/curves@^2.4.0":
   version "2.5.2"
   resolved "https://registry.npmjs.org/@noble/curves/-/curves-2.5.2.tgz#0427265961ffc78f789b8d95e787ce3cf6b365d3"
   integrity sha512-3bU/EFdhd0MOqZOtnbY3LleUMT4ZFoGJxSWo8vZkmDnsxcQ3iUPHJ0F9PV6nQHo3RAaAG9VGy/OJYQUCk93meQ==
   dependencies:
     "@noble/hashes" "2.5.1"
 
+"@noble/hashes@2.4.0":
+  version "2.4.0"
+  resolved "https://registry.npmjs.org/@noble/hashes/-/hashes-2.4.0.tgz#e6a3e98edbed3c8659b28bb8f9b18ca02ec8ea4b"
+  integrity sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA==
+
 "@noble/hashes@2.5.0":
   version "2.5.0"
   resolved "https://registry.npmjs.org/@noble/hashes/-/hashes-2.5.0.tgz#c427384e9fd0a766ae8861c7576efeb565dc75a2"
   integrity sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==
 
-"@noble/hashes@2.5.1":
+"@noble/hashes@2.5.1", "@noble/hashes@^2.4.0":
   version "2.5.1"
   resolved "https://registry.npmjs.org/@noble/hashes/-/hashes-2.5.1.tgz#28ca68ac4244b2f989330d09c70d9d9e28acf594"
   integrity sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==
@@ -168,6 +185,25 @@
   dependencies:
     "@noble/curves" "2.5.2"
     "@noble/hashes" "2.5.1"
+
+"@noble/post-quantum@^0.7.1":
+  version "0.7.1"
+  resolved "https://registry.npmjs.org/@noble/post-quantum/-/post-quantum-0.7.1.tgz#b57156fab2b4661f965d3d2d9776a7dbd1310ff8"
+  integrity sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==
+  dependencies:
+    "@noble/ciphers" "2.4.0"
+    "@noble/curves" "2.4.0"
+    "@noble/hashes" "2.4.0"
+
+"@panva/hpke-noble@1.1.9":
+  version "1.1.9"
+  resolved "https://registry.npmjs.org/@panva/hpke-noble/-/hpke-noble-1.1.9.tgz#10be2d1d908421b418730c525023acd42ccb9eb5"
+  integrity sha512-vTMUasUY5oN6UAtkbfEYH8FTBrPsmkYNrpyFpuaqA/SQmFQPc8+uDFNQJzNKDw9nTdbAIHrIEiKmde7j6BlBQA==
+  dependencies:
+    "@noble/ciphers" "^2.4.0"
+    "@noble/curves" "^2.4.0"
+    "@noble/hashes" "^2.4.0"
+    "@noble/post-quantum" "^0.7.1"
 
 "@scure/base@2.5.1":
   version "2.5.1"
@@ -205,6 +241,11 @@ esbuild@0.28.2:
     "@esbuild/win32-arm64" "0.28.2"
     "@esbuild/win32-ia32" "0.28.2"
     "@esbuild/win32-x64" "0.28.2"
+
+hpke@1.1.10:
+  version "1.1.10"
+  resolved "https://registry.npmjs.org/hpke/-/hpke-1.1.10.tgz#f15f2179ee51282397be0b102793e3914857d871"
+  integrity sha512-7jncBw+ZrgPtUt9CTe70sghBMggZQ1EwcIY32pwBuvRG7FMmBwmFzRUEfDEAOHnCVMafLKnW0D383USoTo5ukA==
 
 micro-key-producer@0.11.0:
   version "0.11.0"

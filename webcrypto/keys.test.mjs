@@ -27,3 +27,32 @@ test("encrypted backup, OpenSSH import and independent authenticated frames", as
     await assert.rejects(transform(pair, "open", context, 0, frame));
   }
 });
+
+test("recovery file and v2 frames bind the key, size and position", async () => {
+  const { enhanced, pack, recover } = await import("./keys.mjs");
+  const pass = crypto.randomUUID(), instance = "f".repeat(32);
+  const key = await enhanced(instance);
+  const copy = await pack(key, "a".repeat(32), "b".repeat(64), pass);
+  await assert.rejects(recover(copy, pass + "!"));
+  const opened = await recover(copy, pass);
+  assert.equal(opened.id, key.id);
+  assert.equal(opened.master, "b".repeat(64));
+  const other = await enhanced(instance);
+  for (const size of [0, 3, 4096]) {
+    const context = "v2." + size + "." + key.id + "." + instance;
+    const raw = crypto.getRandomValues(new Uint8Array(size));
+    const seal = () => transform(key, "seal", context, 0, raw.slice().buffer);
+    const frame = await seal();
+    assert.equal(frame.byteLength, size + 60);
+    assert.notDeepEqual(await seal(), frame);
+    const open = (pair, index, input) => transform(pair, "open", context, index, input);
+    assert.deepEqual(new Uint8Array(await open(opened, 0, frame)), raw);
+    await assert.rejects(open(other, 0, frame));
+    await assert.rejects(open(opened, 1, frame));
+    await assert.rejects(open(opened, 0, frame.slice(1)));
+    new Uint8Array(frame)[0] ^= 1;
+    await assert.rejects(open(opened, 0, frame));
+  }
+  copy[copy.length - 1] ^= 1;
+  await assert.rejects(recover(copy, pass));
+});

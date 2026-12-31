@@ -1,6 +1,15 @@
 import { getKeys, PrivateExport } from "micro-key-producer/ssh.js";
 import { ml_kem768_x25519 as xwing } from "@noble/post-quantum/hybrid.js";
 
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { argon2idAsync } from "@noble/hashes/argon2.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { hmac } from "@noble/hashes/hmac.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex as hex, hexToBytes as raw, concatBytes } from "@noble/hashes/utils.js";
+import { CipherSuite, KDF_HKDF_SHA256, AEAD_AES_256_GCM } from "hpke";
+import { KEM_MLKEM768_X25519 } from "@panva/hpke-noble";
+
 const text = (s) => new TextEncoder().encode(s);
 const random = (n) => crypto.getRandomValues(new Uint8Array(n));
 const format = "TGVault-SSH-1";
@@ -82,12 +91,25 @@ export async function unlock(source, pass) {
 // recipient, total length, upload identifier and position to each AES-GCM tag.
 export async function transform(pair, action, context, index, input) {
   const parts = context.split(".");
-  if (parts[0] !== "v1" || parts[2] !== pair.id || !Number.isSafeInteger(index) || index < 0) throw Error();
+  if (parts[2] !== pair.id || !Number.isSafeInteger(index) || index < 0) throw Error();
+  if (parts[0] !== (pair.instance ? "v2" : "v1")) throw Error();
   const data = new Uint8Array(input),
     n = xwing.lengths.cipherText;
   const aad = text("TGVault/block/" + context + "/" + index);
   const seal = action === "seal";
-  if (!seal && (action !== "open" || data.length < n + 28)) throw Error();
+  if (!seal && (action !== "open" || (!pair.instance && data.length < n + 28))) throw Error();
+  if (pair.instance) {
+    if (!seal && data.length < 60) throw Error();
+    const salt = seal ? random(32) : data.subarray(0, 32);
+    const iv = seal ? random(12) : data.subarray(32, 44);
+    const key = hkdf(sha256, pair.secretKey, salt, aad, 32);
+    try {
+      return await aes(key, iv, aad, data, seal, salt);
+    } finally {
+      key.fill(0);
+      if (seal) data.fill(0);
+    }
+  }
   const { cipherText, sharedSecret } = seal
     ? xwing.encapsulate(pair.publicKey)
     : { sharedSecret: xwing.decapsulate(data.subarray(0, n), pair.secretKey) };
@@ -108,4 +130,116 @@ export async function transform(pair, action, context, index, input) {
   } finally {
     data.fill(0);
   }
+}
+
+async function aes(secret, iv, additionalData, data, seal, salt) {
+  const alg = { name: "AES-GCM", iv, additionalData };
+  const key = await crypto.subtle.importKey("raw", secret, "AES-GCM", false, ["encrypt", "decrypt"]);
+  if (!seal) return crypto.subtle.decrypt(alg, key, data.subarray(salt.length + 12));
+  const ct = await crypto.subtle.encrypt(alg, key, data);
+  return concatBytes(salt, iv, new Uint8Array(ct)).buffer;
+}
+
+const recovery = text("TGVault recovery v1\n");
+const masterHeader = text("TGVault master.key v1\n");
+
+async function protect(header, data, pass, seal) {
+  if ([...pass].length < 14) throw Error("Usa al menos 14 caracteres.");
+  const salt = seal ? random(16) : data.subarray(0, 16);
+  const iv = seal ? random(12) : data.subarray(16, 28);
+  const key = await argon2idAsync(text(pass), salt, { t: 3, p: 4, m: 65536, dkLen: 32 });
+  try {
+    const body = new Uint8Array(await aes(key, iv, header, data, seal, salt));
+    return seal ? concatBytes(header, body) : body;
+  } finally {
+    key.fill(0);
+    if (seal) data.fill(0);
+  }
+}
+
+export function enhanced(instance, secretKey = random(32)) {
+  const proof = hkdf(sha256, secretKey, raw(instance), text("TGVault/v2/possession"), 32);
+  const publicKey = ed25519.getPublicKey(proof);
+  return { instance, proof, publicKey, secretKey, id: hex(sha256(publicKey)) };
+}
+
+export function pack(pair, generation, master, pass) {
+  const data = concatBytes(raw(pair.instance), raw(generation), pair.secretKey, raw(master));
+  return protect(recovery, data, pass, true);
+}
+
+export function wrapMaster(master, pass) {
+  return protect(masterHeader, raw(master), pass, true);
+}
+
+export async function recover(copy, pass) {
+  const header = copy.length === recovery.length + 140 ? recovery : masterHeader;
+  if (!header.every((v, i) => copy[i] === v)) throw Error();
+  const data = await protect(header, copy.subarray(header.length), pass, false);
+  try {
+    if (header === masterHeader && data.length === 32) return { master: hex(data) };
+    if (data.length !== 96) throw Error();
+    return {
+      ...enhanced(hex(data.subarray(0, 16)), data.slice(32, 64)),
+      generation: hex(data.subarray(16, 32)),
+      master: hex(data.subarray(64)),
+    };
+  } finally {
+    data.fill(0);
+  }
+}
+
+const suite = new CipherSuite(KEM_MLKEM768_X25519, KDF_HKDF_SHA256, AEAD_AES_256_GCM);
+
+async function unseal(pair, payload, info) {
+  const key = await suite.DeserializePrivateKey(pair.secretKey.slice());
+  return suite.Open(key, payload.subarray(0, 1120), payload.subarray(1120), { info });
+}
+
+export async function restore(pair, archive) {
+  const header = text("TGVault index v2\n");
+  let body;
+  if (header.every((v, i) => archive[i] === v)) {
+    const info = archive.subarray(0, header.length + 48);
+    if (hex(info.slice(-32)) !== pair.id) throw Error("La copia requiere otra clave.");
+    body = await unseal(pair, archive.subarray(info.length), info);
+  } else {
+    if (!pair.master) throw Error("Abre el archivo de recuperación del índice.");
+    body = raw(pair.master);
+  }
+  const payload = concatBytes(text("TGVault restore\n"), body);
+  body.fill(0);
+  return payload;
+}
+
+export function signingKey() {
+  const secretKey = random(32);
+  return { secretKey, publicKey: hex(ed25519.getPublicKey(secretKey)) };
+}
+
+export function signFrame(key, context, index, frame) {
+  const hash = hex(sha256(new Uint8Array(frame)));
+  const message = text("TGVault/frame/" + context + "/" + index + "/" + frame.byteLength + "/" + hash);
+  return hex(ed25519.sign(message, key.secretKey));
+}
+
+export async function answer(challenge, current, next) {
+  const reply = { ticket: challenge.ticket };
+  for (const [name, pair] of [["current", current], ["next", next]]) {
+    if (!pair?.id) continue;
+    const message = text(name + "/" + challenge.challenge);
+    if (pair.proof) {
+      reply[name] = hex(ed25519.sign(message, pair.proof));
+    } else {
+      const secret = await unseal(pair, raw(challenge[name]), message);
+      reply[name] = hex(hmac(sha256, secret, message));
+      secret.fill(0);
+    }
+  }
+  if (next?.master) {
+    const key = hkdf(sha256, raw(next.master), undefined, text("TGVault/recovery"), 32);
+    reply.master = hex(hmac(sha256, key, text(challenge.challenge)));
+    key.fill(0);
+  }
+  return reply;
 }

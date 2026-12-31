@@ -1,4 +1,5 @@
 <style>
+  [data-tgv-state]::after { content: " · " attr(data-tgv-state); }
   /* Cloudreve 4.20.0 groups My shares and Tasks immediately after the tree.
      No Connect, remote downloads or custom pages are enabled for this account. */
   .MuiStack-root:has(tgvault-sidebar) > .MuiBox-root:has([role="tree"]) + .MuiBox-root,

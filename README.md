@@ -53,7 +53,7 @@ Gestor de archivos personal que utiliza Telegram como almacenamiento ilimitado.
 
 - Explorador web con carpetas, búsqueda, vista previa, copia, movimiento, renombrado y papelera.
 - Almacenamiento en los *Mensajes guardados* de tu cuenta de Telegram.
-- Cifrado AES-256-GCM de los bloques nuevos, con cifrado privado opcional en el navegador.
+- Tres modos de seguridad. En Estándar los archivos se guardan en claro. Aumentada y Máxima cifran en el navegador.
 - Cola persistente que reanuda los envíos pendientes tras un reinicio.
 - Subidas por bloques de 32 MiB, hasta 312,5 GiB por archivo según el diseño del adaptador.
 - Ejecución en Windows y Docker, con la interfaz web incluida.
@@ -66,7 +66,7 @@ TGVault está pensado para una sola cuenta personal. No ofrece multiusuario, enl
 flowchart LR
     A[Navegador] -->|HTTP| B[Servidor TGVault]
     B --> C[(Índice SQLite)]
-    B --> D[Cola local cifrada]
+    B --> D[Cola local según el modo]
     D -->|API de Telegram| E[Mensajes guardados]
 ```
 
@@ -96,7 +96,7 @@ También puedes [descargar el ZIP](https://github.com/x3roxismygood/TGVault/arch
 2. Crea el administrador web con un correo y una contraseña de al menos 12 caracteres.
 3. Cuando veas «TGVault activo», abre <http://127.0.0.1:5212>.
 4. Para vincular la cuenta, introduce en la consola tu API ID, API hash, teléfono y código de Telegram (y la contraseña 2FA si la usas).
-5. Si TGVault encuentra una copia en Mensajes guardados, indica la ruta de tu `master.key` original para [recuperar el índice](#índice-en-mensajes-guardados).
+5. Si TGVault encuentra una copia en Mensajes guardados, escribe `WEB` para [recuperar el índice](#índice-en-mensajes-guardados) desde Preferencias o indica la ruta de tu `master.key` anterior.
 
 Para detenerlo, pulsa `Ctrl+C`.
 
@@ -147,14 +147,14 @@ python -m drive serve
 | Comando | Descripción |
 |---|---|
 | `init [--import-db RUTA] [--site URL]` | Crea la instalación y la cuenta web |
-| `init --restore-index ARCHIVO --master-key CLAVE` | Recupera el índice de Telegram en una instalación nueva |
+| `init --restore-index ARCHIVO` | Prepara la restauración en Preferencias. Añade `--master-key CLAVE` para restaurar con una clave de servidor desde la consola |
 | `login [--qr]` | Vincula la sesión de Telegram |
 | `serve` | Arranca el servidor |
 | `start` | Vincula si hace falta y arranca |
 | `status` | Muestra la cola, la última copia del índice y las esperas de Telegram |
 | `web-setup [--site URL]` | Restablece el acceso web y cierra sus sesiones |
 | `logout` | Cierra la sesión de Telegram |
-| `privacy-reset --confirm` | Desactiva el cifrado privado para nuevas subidas y cancela las privadas incompletas |
+| `privacy-reset --confirm` | Vuelve a Heredado, cancela las subidas privadas incompletas, cierra las sesiones y pausa la copia del índice |
 | `purge --confirm` | Elimina de Telegram los bloques retirados hace más de 7 días |
 
 Cómo ejecutarlos:
@@ -197,30 +197,28 @@ No expongas TGVault a Internet por HTTP sin cifrar.
 
 ## Cifrado
 
-| Modo | Dónde se cifra | Quién puede leer el contenido |
+Elige el modo en **Ajustes → Preferencias**. Todos requieren correo y contraseña. En la misma pantalla puedes cambiar la contraseña, cerrar otras sesiones y activar la verificación en dos pasos. Añade la clave TOTP al autenticador, confirma el primer código y guarda los diez códigos de recuperación. Cada uno sirve una vez.
+
+| Modo | Contenido en la cola y en Telegram | Recuperación del índice |
 |---|---|---|
-| Estándar | En el servidor, AES-256-GCM | Quien tenga el servidor y `master.key` |
-| Privado (opcional) | En el navegador, X-Wing (ML-KEM-768 + X25519) y AES-256-GCM | Quien tenga tu clave privada |
+| Estándar | Legible. Es el valor inicial de instalaciones nuevas. | `master.key` o el archivo de recuperación vigente |
+| Aumentada | AES-256-GCM en el navegador | Archivo `.tgvault` y frase |
+| Máxima | X-Wing y AES-256-GCM en el navegador | `.tgvkey` y frase o clave dedicada original |
+| Heredado | Cifrado en el servidor con AES-256-GCM | Clave del servidor y, para archivos privados anteriores, su clave privada |
 
-Para activar el modo privado:
+> **Estándar**. Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos.
 
-1. Ve a **Configuración → Preferencias → Cifrado de archivos**.
-2. Pulsa **Crear clave**, elige una frase larga y guarda el `.tgvkey` fuera de TGVault.
-3. Comprueba la copia con **Abrir clave**.
-4. Pulsa **Activar para nuevas subidas**.
+Las instalaciones existentes conservan su cifrado hasta que elijas un modo. El cambio se aplica a escrituras nuevas. La protección indicada en cada archivo se mantiene al moverlo, copiarlo o restaurarlo de la papelera. Para proteger un archivo anterior, vuelve a subirlo.
 
-> [!CAUTION]
-> Si pierdes la clave o la frase, no podrás recuperar los archivos privados.
+1. Abre TGVault por HTTPS o en localhost y elige **Aumentada** o **Máxima**.
+2. En Aumentada, escribe una frase de al menos 14 caracteres, repítela y confirma tu contraseña web. Pulsa **Crear archivo de recuperación**. Guarda el archivo fuera de TGVault.
+3. En Máxima, pulsa **Crear .tgvkey** con la frase y su confirmación. También puedes abrir una clave privada OpenSSH Ed25519 dedicada sin contraseña. No reutilices una identidad de acceso ni publiques su parte pública. La combinación híbrida es X-Wing (ML-KEM-768 y X25519).
+4. Selecciona la copia guardada, escribe su frase, la contraseña web y el segundo factor si corresponde. Pulsa **Verificar y activar**. Si acabas de usar un código del autenticador, espera al siguiente.
+5. Tras recargar, usa **Abrir clave**. Mantén la pestaña abierta durante la transferencia. Para cambiar de modo o de clave abre primero la clave actual.
 
-Para volver a subir archivos sin esa clave, detén el servidor y ejecuta `privacy-reset --confirm`. Se cancelan las subidas privadas incompletas. Reinicia y abre Preferencias en cada navegador para sincronizar el cambio. Puedes activar otra clave para futuras subidas. Los archivos privados anteriores siguen necesitando la original.
+En Aumentada puedes generar otra copia antes de confirmar. Solo se admite la última. Tras confirmar no podrás descargarla de nuevo ni volver a exportar esa `master.key`. Conserva también las claves de archivos antiguos. Si sales de Máxima hacia Estándar, verifica la copia anterior del servidor o prepara y abre una nueva.
 
-Ten en cuenta que:
-
-- Los nombres, tamaños y estructura de carpetas siguen siendo visibles para el servidor.
-- Solo se cifran las escrituras nuevas. Para proteger un archivo anterior, vuelve a subirlo.
-- Necesitas HTTPS o localhost y mantener la pestaña abierta durante la transferencia.
-- Un servidor comprometido podría servir JavaScript alterado.
-- El formato no ha pasado una auditoría independiente.
+Si pierdes la clave, detén el servidor y ejecuta `privacy-reset --confirm`. La consola permite reanudar las escrituras en Heredado. Los archivos anteriores siguen necesitando su clave original. Configura otra recuperación antes de reactivar la sincronización. Consulta las [limitaciones de seguridad](SECURITY.md).
 
 ## Importar desde T-Drive
 
@@ -239,23 +237,21 @@ El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o 
 
 ### Índice en Mensajes guardados
 
-En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con `instance/master.key` y actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
+En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con la clave del servidor o lo sella para la clave X-Wing en Máxima. Actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
 
-En **Ajustes → Preferencias → Descargar master.key**, confirma tu contraseña web y elige una contraseña de recuperación de al menos 14 caracteres. Usa HTTPS o abre TGVault desde localhost. El servidor cifra la copia antes de enviarla y no guarda la contraseña de recuperación.
-
-Guarda el archivo y la contraseña por separado. Sin esa contraseña no podrás abrir la copia. Si todavía tienes acceso al servidor, puedes descargar otra con una contraseña nueva. La clave interna de la instalación no cambia y las descargas anteriores siguen funcionando con su contraseña original.
+Si aparece **Descargar master.key**, confirma tu contraseña web y elige una frase de recuperación de al menos 14 caracteres. Guarda la copia cifrada y la frase por separado. Tras cambiar de modo o de clave, comprueba cuándo terminó la última sincronización antes de retirar una instalación.
 
 La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
 
 Para recuperar el índice, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 
 1. TGVault busca la copia al iniciar sesión por primera vez con el índice vacío. Si encuentra varias, elige una por fecha y número de mensaje.
-2. Escribe o pega la ruta de `master.key`. Si está cifrada, introduce la contraseña de recuperación cuando la consola la pida. Las claves antiguas sin cifrar siguen siendo válidas. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
+2. Para Aumentada o Máxima, escribe `WEB`, arranca el servidor, entra en **Ajustes → Preferencias**, selecciona tu archivo de recuperación, escribe su frase y pulsa **Restaurar índice**. Para una clave de servidor también puedes escribir o pegar la ruta de `master.key` en la consola. Si está cifrada, introduce la contraseña de recuperación cuando la consola la pida. Las claves antiguas sin cifrar siguen siendo válidas. Con Docker, monta el archivo en el contenedor de `login` en modo de solo lectura y usa su ruta dentro del contenedor.
 3. Si ya tenías la web abierta, recárgala. Se conservan el correo y la contraseña de la nueva instalación.
 
 Pulsa Intro sin escribir una ruta para cancelar. Puedes volver a ejecutar `login` con el servidor detenido. Escribe `NUEVA` si prefieres empezar de cero y conservar la copia anterior por separado.
 
-Si ya descargaste el índice, también puedes restaurarlo al crear la instalación. La consola pedirá la contraseña de recuperación si la clave está cifrada.
+Si ya descargaste el índice, usa `init --restore-index ARCHIVO` y vincula la misma cuenta para completar la restauración en Preferencias. Para restaurar directamente desde la consola con una clave de servidor, añade `--master-key`. La consola pedirá la contraseña de recuperación si la clave está cifrada.
 
 ```powershell
 .\TGVault.cmd init --restore-index "T-Drive_FileSystem.db.tgv" --master-key "master.key"

@@ -1,17 +1,16 @@
 // Runs before the bundled navigation fallback. Never keep private keys in the worker.
 (() => {
-  const block = 32 * 1024 * 1024,
-    overhead = 1148;
+  const block = 32 * 1024 * 1024;
   const header = "X-TGV-Context";
   const sealed = { "X-TGV-Sealed": "1" };
-  const pattern = /^v1\.(\d+)\.([a-f0-9]{64})\.[a-f0-9]{32}$/;
+  const pattern = /^v[12]\.(\d+)\.([a-f0-9]{64})\.[a-f0-9]{32}$/;
   const locked = "Desbloquea la clave correcta en Ajustes → Preferencias.";
   const failure = (msg = locked) => Response.json({ code: 400, msg, data: null });
 
   self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
   self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
   self.addEventListener("message", (e) => {
-    if (e.data === "tgv-version") e.ports[0].postMessage(1);
+    if (e.data === "tgv-version") e.ports[0].postMessage(2);
   });
 
   function ask(client, action, context, index, buffer) {
@@ -34,14 +33,42 @@
     });
   }
 
+  function setSignature(headers, sealed) {
+    headers.set("X-TGV-Signer", sealed.signer);
+    headers.set("X-TGV-Signature", sealed.signature);
+    headers.set("X-TGV-Sealed", "1");
+  }
+
   async function send(event, path, chunk) {
     const req = event.request;
     const client = await self.clients.get(event.clientId);
     if (!client) return failure();
     const headers = new Headers(req.headers);
+    if (path === "/api/v4/file/create") {
+      const file = await req.clone().json();
+      if (file.type === "folder") return fetch(req);
+      const id = await ask(client, "active");
+      if (!id) return fetch(req);
+      headers.set("X-TGV-Key", id.key);
+      headers.set("X-TGV-Signer", id.signer);
+      const url = "/api/v4/file/upload";
+      const plan = await fetch(url, { method: "PUT", headers, body: JSON.stringify({ uri: file.uri, size: 0 }) });
+      const reply = await plan.clone().json();
+      if (reply.code !== 0) return plan;
+      const token = reply.data.session_id;
+      if (!pattern.test(token)) return failure();
+      const sealed = await ask(client, "seal", token, 0, new ArrayBuffer(0));
+      setSignature(headers, sealed);
+      const res = await fetch(url + "/" + token + "/0", { method: "POST", headers, body: sealed.frame });
+      if ((await res.clone().json()).code !== 0) return res;
+      return fetch("/api/v4/file/info?uri=" + encodeURIComponent(file.uri), { headers });
+    }
     if (path === "/api/v4/file/upload") {
       const id = await ask(client, "active");
-      if (id) headers.set("X-TGV-Key", id);
+      if (id) {
+        headers.set("X-TGV-Key", id.key);
+        headers.set("X-TGV-Signer", id.signer);
+      }
       return fetch(req, { headers });
     }
     const body = await req.arrayBuffer();
@@ -70,11 +97,12 @@
       if (!pattern.test(context)) return failure();
       headers.set(header, context);
     }
-    const frame = await ask(client, "seal", context, index, body);
+    const signed = await ask(client, "seal", context, index, body);
+    setSignature(headers, signed);
     return fetch(req.url, {
       method: req.method,
       headers,
-      body: frame,
+      body: signed.frame,
       signal: req.signal,
       redirect: "error",
     });
@@ -97,6 +125,7 @@
     const match = pattern.exec(context);
     if (!match) throw new Error();
     const size = Number(match[1]);
+    const overhead = context.startsWith("v2.") ? 60 : 1148;
     const range = req.headers.get("Range");
     const span = rangeOf(range, size);
     if (!span) return new Response(null, { status: 416, headers: { "Content-Range": "bytes */" + size } });
@@ -171,7 +200,7 @@
     const method = event.request.method;
     const chunk = /^\/api\/v4\/file\/upload\/([^/]+)\/(\d+)$/.exec(path);
     if (
-      (method === "POST" && chunk) ||
+      (method === "POST" && (chunk || path === "/api/v4/file/create")) ||
       (method === "PUT" && ["/api/v4/file/upload", "/api/v4/file/content"].includes(path))
     ) {
       event.stopImmediatePropagation();

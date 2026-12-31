@@ -351,3 +351,20 @@ async def test_index_retry_after_flood_wait(tmp_path):
         await sync_index(gw)
         assert client.send_file.await_count == 2
         assert meta(db, "index_digest")
+
+
+@pytest.mark.asyncio
+async def test_restore_in_browser_pending(login):
+    root, client, _ = login
+    telegram.prompt.return_value = "WEB"
+    with closing(open_db(root)) as db:
+        async with telegram.connect(root, db, "login") as remote:
+            assert meta(db, "restore_pending")
+            assert (
+                root / "restore.tgv"
+            ).read_bytes() == client.download_media.return_value
+            assert meta(db, "owner") == "42"
+            gw = Gateway(root, db, remote)
+            await sync_index(gw)
+            client.send_file.assert_not_awaited()
+            client.edit_message.assert_not_awaited()

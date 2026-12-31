@@ -16,13 +16,17 @@ import uuid
 import zipfile
 from collections import deque
 from contextlib import asynccontextmanager, closing
+from datetime import UTC, datetime
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
 from aiohttp import web
+from cryptography.exceptions import InvalidTag
 
-from .backup import encrypt_key, restore_index
+from .account import factor, verify_factor
+from .backup import SEALED, decrypt_index, encrypt_key, install_index, restore_index
 from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
@@ -49,8 +53,8 @@ from .files import (
     timestamp,
     upload,
 )
-from .gateway import Gateway, sha
-from .privacy import OVERHEAD, Preferences, context, protected, validate
+from .gateway import Gateway, master_path, sha
+from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
 
 DESCRIPTION = "TGVault es un proyecto independiente. Usa la API de Telegram para guardar tus archivos."
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
@@ -159,14 +163,14 @@ async def setup(
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         root = Path(tmp) / "init"
         root.mkdir()
-        if restore:
+        if restore and master_key:
             restored = await restore_index(root, restore, master_key)
         else:
             if source:
                 copy_index(source, root)
             (root / "master.key").write_bytes(secrets.token_bytes(32))
         with closing(open_db(root)) as db:
-            if restore:
+            if restore and master_key:
                 if (
                     not meta(db, "owner")
                     or not meta(db, "index_id")
@@ -176,6 +180,13 @@ async def setup(
                 set_meta(db, "index_restore", restored)
             else:
                 configure(db, site)
+                set_meta(db, "mode", "inherited" if source else "standard")
+            if restore and not master_key:
+                payload = restore.read_bytes()
+                (root / "restore.tgv").write_bytes(payload)
+                set_meta(
+                    db, "restore_pending", json.dumps([None, None, 0, sha(payload)])
+                )
             credentials(db, email, password, site)
         root.rename(home / "instance")
 
@@ -184,6 +195,17 @@ def reply(data=None, code=0, msg=""):
     return web.json_response(
         {"code": code, "data": data, "msg": msg}, headers={"Cache-Control": "no-store"}
     )
+
+
+def private(obj):
+    return web.json_response(obj, headers={"Cache-Control": "private, no-store"})
+
+
+async def send_private(req, obj):
+    res = private(obj)
+    await res.prepare(req)
+    await res.write_eof()
+    return res
 
 
 class UI:
@@ -251,6 +273,8 @@ class UI:
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
 
     async def security_headers(self, request, response):
+        if request.get(HTTPS):
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         if response.content_type == "text/html":
@@ -292,9 +316,14 @@ class UI:
                     "INSERT INTO td_sessions(access,refresh,deadline,expires) VALUES(?,?,?,?)",
                     values,
                 )
+                sid = uuid.uuid4().hex
                 self.db.execute(
                     "INSERT INTO td_session_ids(access,sid) VALUES(?,?)",
-                    (values[0], uuid.uuid4().hex),
+                    (values[0], sid),
+                )
+                self.db.execute("INSERT INTO td_logins VALUES(?,?,?)", (sid, now, now))
+                self.db.execute(
+                    "DELETE FROM td_logins WHERE sid NOT IN (SELECT sid FROM td_session_ids)"
                 )
             elif not self.db.execute(
                 "UPDATE td_sessions SET access=?,refresh=?,deadline=?,expires=? WHERE refresh=? AND expires>unixepoch()",
@@ -319,7 +348,7 @@ class UI:
                 pass
         return peer
 
-    async def check_password(self, req, email, password):
+    async def check_password(self, req, email, password, code=""):
         async with self.login_lock:
             now = time.monotonic()
             ip = self.login_ip(req)
@@ -332,50 +361,251 @@ class UI:
             if len(failures) >= 8:
                 raise web.HTTPTooManyRequests()
             candidate = await asyncio.to_thread(derive, password, meta(self.db, "salt"))
-            if not hmac.compare_digest(
-                candidate, meta(self.db, "password")
-            ) or email.casefold() != meta(self.db, "email"):
+            if (
+                not hmac.compare_digest(candidate, meta(self.db, "password"))
+                or email.casefold() != meta(self.db, "email")
+                or not verify_factor(self.gw, code)
+            ):
                 failures.append(now)
                 return False
             del self.failures[ip]
             return True
 
+    @web.middleware
+    async def guard(self, request, handler):
+        req = request
+        peer = ip_address(req.remote or "0.0.0.0")
+        forwarded = peer in self.proxies
+        proto = (
+            req.headers.get("X-Forwarded-Proto", "http") if forwarded else req.scheme
+        )
+        host = req.headers.get("Host", "").lower()
+        site = urlsplit(self.site)
+        if (
+            len(req.headers.getall("Host", [])) != 1
+            or len(req.headers.getall("Origin", [])) > 1
+            or proto not in ("http", "https")
+        ):
+            raise web.HTTPForbidden()
+        port = req.transport.get_extra_info("sockname")[1]
+        local = (
+            peer.is_loopback
+            and not forwarded
+            and host
+            in {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}
+        )
+        if not local and (
+            proto != site.scheme
+            or host != site.netloc.lower()
+            or site.hostname in ("localhost", "127.0.0.1", "::1")
+        ):
+            raise web.HTTPForbidden()
+        origin = f"{proto}://{host}"
+        if req.headers.get("Origin", origin) != origin:
+            raise web.HTTPForbidden()
+        req[SAFE] = local or proto == "https"
+        req[HTTPS] = proto == "https"
+        if (
+            not req[SAFE]
+            and (
+                meta(self.db, "mode") in ("maximum", "enhanced")
+                or meta(self.db, "recipient")
+            )
+            and req.path.startswith(
+                ("/api/v4/file", "/content/", "/private/", "/api/ui/privacy")
+            )
+        ):
+            raise web.HTTPForbidden(text="Abre TGVault por HTTPS.")
+        if (
+            meta(self.db, "restore_pending")
+            and req.path.startswith("/api/v4/file")
+            and req.method not in ("GET", "HEAD")
+        ):
+            raise web.HTTPConflict(text="Hay una restauración pendiente.")
+        return await handler(req)
+
+    async def restore(self, req):
+        db = self.db
+        root = self.gw.spool.parent
+        if not meta(db, "restore_pending") or not meta(db, "owner"):
+            raise web.HTTPConflict()
+        path = root / "restore.tgv"
+        message, caption, stamp, digest = json.loads(meta(db, "restore_pending"))
+        archive = await asyncio.to_thread(path.read_bytes)
+        if sha(archive) != digest:
+            raise web.HTTPConflict()
+        if not req.can_read_body:
+            self.privacy.require_access(req)
+            return web.Response(
+                body=archive, headers={"Cache-Control": "private, no-store"}
+            )
+        payload = await req.read()
+        if len(payload) < 48 or not payload.startswith(b"TGVault restore\n"):
+            raise web.HTTPBadRequest()
+        payload = payload[16:]
+        key = payload[:32]
+        sealed = archive[: len(SEALED) + 48] if archive.startswith(SEALED) else b""
+        msg = SimpleNamespace(
+            chat_id=meta(db, "owner"),
+            raw_text=caption,
+            id=message,
+            date=datetime.fromtimestamp(stamp, UTC),
+            edit_date=None,
+        )
+        async with self.gw.policy_lock:
+            self.privacy.require_access(req)
+            if not meta(db, "restore_pending"):
+                raise web.HTTPConflict()
+            try:
+                plain = payload[32:] if sealed else decrypt_index(archive, key)
+                install_index(root, db, plain, key, msg, digest, sealed=sealed)
+                self.gw.load_key()
+            except (InvalidTag, ValueError, TypeError, KeyError, sqlite3.Error):
+                raise web.HTTPBadRequest(text="Clave o índice incorrecto") from None
+            self.privacy.challenges.clear()
+            self.privacy.pending = None
+            self.privacy.signers.clear()
+            path.unlink(missing_ok=True)
+        return private({})
+
+    async def alive(self, req):
+        sid = self.privacy.leases.get(req.headers.get("X-TGV-Lease"))
+        if (
+            not sid
+            or not self.db.execute(
+                "SELECT 1 FROM td_session_ids JOIN td_sessions USING(access) WHERE sid=? AND expires>unixepoch()",
+                (sid,),
+            ).fetchone()
+        ):
+            raise web.HTTPUnauthorized()
+        return private({})
+
+    async def preferences(self, req):
+        sid = self.privacy.require_access(req)
+        action = req.match_info["action"]
+        origin = req.headers.get("Origin")
+        if not origin or not req[SAFE]:
+            raise web.HTTPForbidden()
+        if action == "restore":
+            return await self.restore(req)
+        if meta(self.db, "restore_pending") and action in ("challenge", "finish"):
+            raise web.HTTPConflict()
+        if action == "lease":
+            return private({"lease": self.privacy.lease(sid)})
+        if not req.content_length or req.content_length > 16384:
+            raise web.HTTPBadRequest()
+        try:
+            data = await req.json()
+            if not isinstance(data, dict):
+                raise web.HTTPBadRequest()
+            if action == "finish":
+                async with self.gw.policy_lock:
+                    self.privacy.require_access(req)
+                    reply = self.privacy.finish(self.gw, sid, data, origin)
+                    if "master" in reply:
+                        with self.db:
+                            set_meta(
+                                self.db, "preparing", self.privacy.pending["generation"]
+                            )
+                    return await send_private(req, reply)
+            if action == "revoke":
+                if data["sid"] == sid:
+                    raise web.HTTPBadRequest()
+                with self.db:
+                    self.db.execute(
+                        "DELETE FROM td_sessions WHERE access IN (SELECT access FROM td_session_ids WHERE sid=?)",
+                        (data["sid"],),
+                    )
+                return private({})
+            if action == "challenge" and data.get("action") == "unlock":
+                return private(self.privacy.challenge(sid, data, origin))
+            if not await self.recheck(req, data):
+                raise web.HTTPForbidden()
+            self.privacy.require_access(req)
+            if action == "challenge":
+                return private(self.privacy.challenge(sid, data, origin))
+            if action == "password":
+                password = data["new_password"]
+                if not 12 <= len(password) <= 256:
+                    raise web.HTTPBadRequest()
+                salt = secrets.token_hex(16)
+                digest = await asyncio.to_thread(derive, password, salt)
+                self.privacy.require_access(req)
+                with self.db:
+                    set_meta(self.db, "password", digest)
+                    set_meta(self.db, "salt", salt)
+                    self.db.execute(
+                        "DELETE FROM td_sessions WHERE access NOT IN (SELECT access FROM td_session_ids WHERE sid=?)",
+                        (sid,),
+                    )
+                    previous = self.db.execute(
+                        "SELECT refresh FROM td_sessions JOIN td_session_ids USING(access) WHERE sid=?",
+                        (sid,),
+                    ).fetchone()[0]
+                    self.privacy.grants.clear()
+                    self.privacy.signers.clear()
+                    self.privacy.challenges.clear()
+                    self.privacy.pending = None
+                    self.privacy.enrollment.clear()
+                    self.privacy.leases.clear()
+                    token = self.session(previous)
+                return private({"token": token})
+            if action in ("enroll", "enable", "disable"):
+                return private(
+                    factor(
+                        self.gw,
+                        self.privacy.enrollment,
+                        sid,
+                        action,
+                        data.get("code", ""),
+                    )
+                )
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise web.HTTPBadRequest() from None
+        raise web.HTTPNotFound()
+
+    async def recheck(self, req, data):
+        password = data.get("password")
+        return isinstance(password, str) and await self.check_password(
+            req, meta(self.db, "email"), password, data.get("code", "")
+        )
+
     async def download_key(self, req):
         self.privacy.require_access(req)
-        origin = req.headers.get("Origin", "")
-        local = origin == f"http://{req.host}" and re.fullmatch(
-            r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", origin
-        )
-        if not local and not (origin == self.site and origin.startswith("https://")):
+        if (
+            not req[SAFE]
+            or not req.headers.get("Origin")
+            or not self.privacy.can_export()
+        ):
             raise web.HTTPForbidden()
         if not req.content_length or req.content_length > 4096:
             raise web.HTTPBadRequest()
         try:
             data = await req.json()
-            password = data["password"]
-            phrase = data["passphrase"]
-        except (ValueError, KeyError, TypeError):
+        except ValueError:
             raise web.HTTPBadRequest() from None
-        if not isinstance(phrase, str) or len(phrase) < 14:
-            raise web.HTTPBadRequest()
-        if not isinstance(password, str) or not await self.check_password(
-            req, meta(self.db, "email"), password
-        ):
+        if not isinstance(data, dict) or not await self.recheck(req, data):
             raise web.HTTPForbidden()
-        key = (self.gw.spool.parent / "master.key").read_bytes()
-        if len(key) != 32:
-            raise web.HTTPInternalServerError()
-        encrypted = await asyncio.to_thread(encrypt_key, key, phrase)
-        # La sesión puede cerrarse durante el cifrado.
-        self.privacy.require_access(req)
-        return web.Response(
-            body=encrypted,
-            content_type="application/octet-stream",
-            headers={
-                "Content-Disposition": 'attachment; filename="master.key"',
-                "Cache-Control": "private, no-store",
-            },
-        )
+        async with self.gw.policy_lock:
+            self.privacy.require_access(req)
+            if not self.privacy.can_export():
+                raise web.HTTPForbidden()
+            key = master_path(self.gw.spool.parent, self.db).read_bytes()
+            phrase = data.get("passphrase")
+            if not isinstance(phrase, str) or len(phrase) < 14:
+                raise web.HTTPBadRequest()
+            encrypted = await asyncio.to_thread(encrypt_key, key, phrase)
+            self.privacy.require_access(req)
+            res = web.Response(
+                body=encrypted,
+                headers={
+                    "Content-Disposition": 'attachment; filename="master.key"',
+                    "Cache-Control": "private, no-store",
+                },
+            )
+            await res.prepare(req)
+            await res.write_eof()
+            return res
 
     async def api(self, req):
         path = req.match_info["path"]
@@ -422,7 +652,12 @@ class UI:
                     )
                 return reply(cfg)
             if op == "GET session/prepare":
-                return reply({"password_enabled": True})
+                return reply(
+                    {
+                        "password_enabled": True,
+                        "two_factor": bool(meta(self.db, "totp")),
+                    }
+                )
             if op == "POST user":
                 return reply(None, 403, "Registro cerrado")
             if op in (
@@ -436,12 +671,18 @@ class UI:
                 if op == "POST session/token":
                     try:
                         valid = await self.check_password(
-                            req, data["email"], data["password"]
+                            req, data["email"], data["password"], data.get("code", "")
                         )
                     except web.HTTPTooManyRequests:
                         return reply(None, 429, "Demasiados intentos. Espera un minuto")
                     if not valid:
-                        return reply(None, 40069, "Correo o contraseña incorrectos")
+                        return reply(
+                            None,
+                            40069,
+                            "Correo, contraseña o código incorrectos"
+                            if meta(self.db, "totp")
+                            else "Correo o contraseña incorrectos",
+                        )
                     return reply({"user": self.user(), "token": self.session()})
                 refresh = sha(data["refresh_token"].encode())
                 if req.method == "POST":
@@ -459,9 +700,25 @@ class UI:
                 return reply("")
             if not auth:
                 return reply(None, 401, "Inicia sesión")
-            result = reply(await self.files(req, op, auth[0]))
+            if not self.db.execute(
+                "SELECT 1 FROM td_logins WHERE sid=? AND seen>unixepoch()-60",
+                (auth[0],),
+            ).fetchone():
+                with self.db:
+                    self.db.execute(
+                        "INSERT INTO td_logins VALUES(?,unixepoch(),unixepoch()) ON CONFLICT(sid) DO UPDATE SET seen=unixepoch()",
+                        (auth[0],),
+                    )
+            if op in ("POST file/create", "PUT file/content"):
+                self.gw.editing += 1
+                try:
+                    result = reply(await self.files(req, op, auth[0]))
+                finally:
+                    self.gw.editing -= 1
+            else:
+                result = reply(await self.files(req, op, auth[0]))
             if op == "GET user/setting":
-                self.privacy.authorize(result, access, self.site.startswith("https://"))
+                self.privacy.authorize(result, access, req.get(HTTPS, False))
             return result
         except (
             ValueError,
@@ -480,6 +737,8 @@ class UI:
 
     async def files(self, req, op, sid):
         db = self.db
+        if meta(db, "mode") in ("enhanced", "maximum") and not meta(db, "recipient"):
+            raise web.HTTPConflict(text="Falta la clave de la cuenta")
         if op == "GET user/me" or op == "GET user/info/owner":
             return self.user()
         if op == "GET user/capacity":
@@ -493,7 +752,7 @@ class UI:
                 "disable_view_sync": True,
                 "version_retention_enabled": False,
                 "passwordless": False,
-                "two_fa_enabled": False,
+                "two_fa_enabled": bool(meta(db, "totp")),
             }
         if op == "GET file":
             return listing(db, req.query)
@@ -508,11 +767,19 @@ class UI:
             _, _, uid, index = op.split("/")
             with self.gw.receiving_block(uid):
                 async with self.gw.slots:
+                    if meta(db, "recipient") and (
+                        req.headers.get("X-TGV-Sealed") != "1"
+                        or not req.headers.get("X-TGV-Signature")
+                    ):
+                        raise web.HTTPForbidden()
+                    body = await req.read()
+                    if meta(db, "recipient"):
+                        self.privacy.check_frame(req, sid, uid, int(index), body)
                     return await upload(
                         self.gw,
                         uid,
                         int(index),
-                        await req.read(),
+                        body,
                         req.headers.get("X-TGV-Sealed") == "1",
                     )
         if op == "PUT file/content":
@@ -534,7 +801,15 @@ class UI:
                     size = int(req.headers["X-TGV-Plan"])
                     if not 0 <= size <= BLOCK:
                         raise ValueError("Tamaño fuera de límites")
-                    return context(size, recipient) if recipient else ""
+                    if not recipient:
+                        return ""
+                    token = context(size, recipient, meta(db, "mode"))
+                    self.privacy.plans[sid, item] = (
+                        token,
+                        row["source"],
+                        time.time() + 300,
+                    )
+                    return token
                 token = req.headers.get("X-TGV-Context", "")
                 if bool(recipient) != bool(token):
                     raise ValueError("Comprueba el cifrado en Preferencias")
@@ -543,6 +818,15 @@ class UI:
                     not token and len(body) > BLOCK
                 ):
                     raise ValueError("La configuración o el tamaño no son válidos")
+                if token:
+                    plan = self.privacy.plans.pop((sid, item), None)
+                    if (
+                        not plan
+                        or plan[:2] != (token, row["source"])
+                        or plan[2] <= time.time()
+                    ):
+                        raise web.HTTPForbidden()
+                    self.privacy.check_frame(req, sid, token, 0, body)
                 size = validate(db, token, len(body)) if token else len(body)
                 return await self.replace(
                     item,
@@ -555,7 +839,10 @@ class UI:
         data = await req.json() if req.can_read_body else {}
         if op == "PUT file/upload":
             recipient = meta(db, "recipient", "")
-            if req.headers.get("X-TGV-Key", "") != recipient:
+            if req.headers.get("X-TGV-Key", "") != recipient or (
+                recipient
+                and (sid, req.headers.get("X-TGV-Signer")) not in self.privacy.signers
+            ):
                 raise ValueError(
                     "Desbloquea la clave de cifrado en Ajustes → Preferencias"
                 )
@@ -570,6 +857,10 @@ class UI:
             if data["type"] == "folder":
                 with db:
                     return describe(db, create(db, parent, name)["Id"], scheme=scheme)
+            if meta(db, "recipient"):
+                raise web.HTTPForbidden(
+                    text="El archivo vacío debe cifrarse en el navegador"
+                )
             uid = create_session(
                 db,
                 {"uri": data["uri"], "size": 0},
@@ -686,6 +977,8 @@ class UI:
         }
         token = protected(self.db, key)
         if token:
+            if not req.get(SAFE):
+                raise web.HTTPForbidden()
             if req.headers.get("X-TGV-Sealed") != "1":
                 raise web.HTTPForbidden(
                     text="Abre TGVault y desbloquea tu clave en Preferencias."
@@ -798,12 +1091,16 @@ async def running(root, db, remote):
     host, port = listen_address()
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
-        app = web.Application(client_max_size=BLOCK + OVERHEAD + 1)
+        app = web.Application(
+            middlewares=[ui.guard], client_max_size=BLOCK + OVERHEAD + 1
+        )
         app.on_response_prepare.append(ui.security_headers)
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
         app.router.add_post("/api/ui/privacy/master.key", ui.download_key)
+        app.router.add_get("/api/ui/privacy/alive", ui.alive)
+        app.router.add_post("/api/ui/privacy/{action}", ui.preferences)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
         app.router.add_get("/private/{token}", ui.download)

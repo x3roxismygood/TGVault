@@ -1,12 +1,19 @@
+import base64
 import secrets
+import time
 from contextlib import closing
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import pytest_asyncio
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 from drive.backup import decrypt_key
-from drive.catalog import create, open_db, set_meta
+from drive.catalog import create, meta, open_db, set_meta
+from drive.gateway import Gateway
+from drive.telegram import bind, sync_index, upload_one
 from drive.tgvault import running, setup
 
 playwright = pytest.importorskip("playwright.async_api")
@@ -185,4 +192,226 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
             == (tmp_path / "instance/master.key").read_bytes()
         )
         assert not errors
+        await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,mode", [("es-ES", "enhanced"), ("es-ES", "maximum")])
+async def test_protected_download(
+    site, mode, tmp_path, unused_tcp_port_factory, monkeypatch
+):
+    url, email, password = site
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page(locale="es-ES")
+        page.set_default_timeout(15000)
+        await page.goto(url)
+        await page.fill("#email", email)
+        await page.press("#email", "Enter")
+        await page.fill("#password", password)
+        await page.press("#password", "Enter")
+        await page.get_by_text("Prueba.txt", exact=True).first.wait_for()
+        await page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
+        await page.goto(url + "/settings?tab=preference")
+        form = page.locator("#security-mode")
+        await page.locator("#state").filter(has_text="Estándar").wait_for()
+        await form.locator("select").select_option(mode)
+        phrase = secrets.token_hex(18)
+        await form.locator("[name=pass]").fill(phrase)
+        await form.locator("[name=repeat]").fill(phrase)
+        await form.locator("[name=password]").fill(password)
+        async with page.expect_download() as exported:
+            await form.locator("#generate").click()
+        saved = tmp_path / ("copy." + mode)
+        await (await exported.value).save_as(saved)
+
+        async def open_key(button):
+            await form.locator("[name=key]").set_input_files(saved)
+            await form.locator("[name=pass]").fill(phrase)
+            await form.locator("[name=password]").fill(password)
+            await form.locator(button).click()
+            await playwright.expect(page.locator("#state")).to_contain_text(
+                "Desbloqueado", timeout=12000
+            )
+
+        await open_key("#activate")
+        await page.reload()
+        await page.locator("#state").filter(has_text="Bloqueado").wait_for()
+        await open_key("#open")
+        await page.get_by_text("Mis archivos", exact=True).first.click()
+        await page.get_by_text("Prueba.txt", exact=True).first.wait_for()
+        await page.get_by_role("button", name="Nuevo", exact=True).click()
+        source = tmp_path / "Prueba.bin"
+        source.write_bytes(b"abc" + bytes(32 * 1024**2) + b"fin")
+        async with page.expect_file_chooser() as picker:
+            await page.get_by_text("Subir archivos", exact=True).click()
+        await (await picker.value).set_files(source)
+        await page.get_by_text("Subido", exact=True).first.wait_for(timeout=40000)
+        await page.keyboard.press("Escape")
+        await (
+            page.locator("[data-rect-id]")
+            .filter(has_text="Prueba.bin")
+            .first.click(button="right")
+        )
+        async with page.expect_download() as download:
+            await page.get_by_text("Descargar", exact=True).first.click()
+        assert (await (await download.value).path()).read_bytes() == source.read_bytes()
+        await page.close()
+        root = tmp_path / "instance"
+        archive = tmp_path / "index.tgv"
+        with closing(open_db(root)) as source_db:
+            bind(source_db, 42)
+            remote = AsyncMock()
+            remote.send.side_effect = [(1, 11), (2, 12), (3, 13)]
+            remote.save_index.return_value = 4
+            gw = Gateway(root, source_db, remote)
+            while await upload_one(gw):
+                pass
+            await sync_index(gw)
+            archive.write_bytes(remote.save_index.call_args.args[0])
+        home = tmp_path / "new"
+        home.mkdir()
+        port = unused_tcp_port_factory()
+        monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
+        url = f"http://127.0.0.1:{port}"
+        await setup(home, email, password, url, restore=archive)
+        with closing(open_db(home / "instance")) as db:
+            bind(db, 42)
+            async with running(home / "instance", db, None):
+                page = await browser.new_page(locale="es-ES")
+                await page.goto(url)
+                await page.fill("#email", email)
+                await page.press("#email", "Enter")
+                await page.fill("#password", password)
+                await page.press("#password", "Enter")
+                await page.wait_for_url("**/home**")
+                await page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
+                await page.goto(url + "/settings?tab=preference")
+                form = page.locator("#security-mode")
+                await form.locator("[name=key]").set_input_files(saved)
+                await form.locator("[name=pass]").fill(phrase)
+                async with page.expect_response(
+                    lambda r: (
+                        r.url.endswith("/privacy/restore")
+                        and r.request.post_data_buffer is not None
+                    ),
+                    timeout=10000,
+                ) as installed:
+                    await form.locator("#restore").click()
+                assert (await installed.value).ok
+                await (
+                    page.locator("#state")
+                    .filter(has_text="Bloqueado")
+                    .wait_for(timeout=10000)
+                )
+                assert meta(db, "mode") == mode
+                assert not meta(db, "restore_pending")
+                assert {r[0] for r in db.execute("SELECT mode FROM td_formats")} == {
+                    "standard",
+                    mode,
+                }
+        await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["es-ES"])
+async def test_two_factor_login(site):
+    url, email, password = site
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page()
+        page.set_default_timeout(10000)
+
+        async def login(password, code=None):
+            await page.goto(url)
+            await page.fill("#email", email)
+            await page.press("#email", "Enter")
+            await page.fill("#password", password)
+            if code:
+                await page.fill("#tgv-code", code)
+            await page.press("#password", "Enter")
+            await page.wait_for_url("**/home**")
+            await page.goto(url + "/settings?tab=preference")
+            await page.locator("#state").filter(has_text="Estándar").wait_for()
+
+        await login(password)
+        form = page.locator("#account")
+        await form.locator("[name=password]").fill(password)
+        await form.locator("#enroll").click()
+        await form.locator("#enable").wait_for()
+        secret = (await form.locator("output").inner_text()).split()[-1]
+        code = TOTP(base64.b32decode(secret), 6, hashes.SHA1(), 30).generate(
+            int(time.time())
+        )
+        await form.locator("[name=code]").fill(code.decode())
+        await form.locator("#enable").click()
+        await form.locator("#disable").wait_for()
+        codes = (await form.locator("output").inner_text()).splitlines()[1:]
+        assert len(codes) == 10
+        new = secrets.token_hex(16)
+        await form.locator("[name=password]").fill(password)
+        await form.locator("[name=code]").fill(codes[0])
+        await form.locator("[name=next]").fill(new)
+        await form.locator("[name=repeat]").fill(new)
+        async with page.expect_navigation():
+            await form.locator("[value=password]").click()
+        await form.locator("#disable").wait_for()
+        await page.close()
+        page = await browser.new_page()
+        page.set_default_timeout(10000)
+        await login(new, codes[1])
+        await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["es-ES"])
+async def test_change_modes(site, tmp_path):
+    url, email, password = site
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page(locale="es-ES")
+        page.set_default_timeout(12000)
+        page.on("dialog", lambda d: d.accept())
+        await page.goto(url)
+        await page.fill("#email", email)
+        await page.press("#email", "Enter")
+        await page.fill("#password", password)
+        await page.press("#password", "Enter")
+        await page.wait_for_url("**/home**")
+        await page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
+        await page.goto(url + "/settings?tab=preference")
+        form = page.locator("#security-mode")
+        await page.locator("#state").filter(has_text="Estándar").wait_for()
+        for i, mode in enumerate(("maximum", "enhanced", "maximum", "standard")):
+            await form.locator("select").select_option(mode)
+            phrase = secrets.token_hex(18)
+            await form.locator("[name=pass]").fill(phrase)
+            await form.locator("[name=repeat]").fill(phrase)
+            await form.locator("[name=password]").fill(password)
+            async with page.expect_download() as exported:
+                await form.locator("#generate").click()
+            saved = tmp_path / ("copy." + str(i))
+            await (await exported.value).save_as(saved)
+            await form.locator("#activate").wait_for()
+            await form.locator("[name=key]").set_input_files(saved)
+            await form.locator("[name=pass]").fill(phrase)
+            await form.locator("[name=password]").fill(password)
+            async with page.expect_response("**/privacy/finish") as response:
+                await form.locator("#activate").click()
+            assert (await response.value).ok
+
+            await (
+                page.locator("#state")
+                .filter(
+                    has_text={
+                        "enhanced": "Aumentada",
+                        "maximum": "Máxima",
+                        "standard": "Estándar",
+                    }[mode]
+                )
+                .wait_for()
+            )
+        with closing(open_db(tmp_path / "instance")) as db:
+            assert meta(db, "export_locked")
+        assert not await page.locator("#download-master").is_visible()
         await browser.close()
