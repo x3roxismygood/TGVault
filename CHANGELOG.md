@@ -7,7 +7,7 @@
 - Al salir de la papelera, mover retira la marca de borrado y copiar conserva el original. Si falta una carpeta de destino o un antepasado sigue en la papelera, Restaurar utiliza la raíz.
 - Vaciar la papelera recorre las carpetas que realmente contiene. Ignora marcas antiguas de elementos activos o ausentes.
 - Los enlaces de descarga usan el origen del navegador y sobreviven a la renovación de credenciales. Caducan por inactividad, cierre o caducidad de la sesión.
-- Una nueva subida puede sustituir otra incompleta con el mismo destino. El último bloque confirmado admite reintentos sin duplicar el archivo.
+- Una nueva subida puede sustituir otra incompleta con el mismo destino tras cinco minutos de inactividad. La reanudación explícita desde la sesión original conserva los bloques recibidos. El último bloque confirmado admite reintentos sin duplicar el archivo.
 - Las descargas en pausa liberan los turnos de transferencia. La web y la cola arrancan incluso durante una pausa de Telegram o sin red.
 - El lanzador de Windows verifica Python y reinstala las dependencias cuando cambia su lista.
 - La importación cierra el índice de origen incluso si falla. Los nombres generados respetan el límite de 255 caracteres.

@@ -8,7 +8,8 @@ import shutil
 import tempfile
 import time
 import uuid
-from contextlib import aclosing
+from collections import Counter
+from contextlib import aclosing, contextmanager
 
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -71,8 +72,19 @@ class Gateway:
         self.cipher = AESGCM((root / "master.key").read_bytes())
         self.slots = asyncio.Semaphore(2)
         self.readers = 0
+        self.receiving = Counter()
         self.cached = None
         self.expiry = None
+
+    @contextmanager
+    def receiving_block(self, uid):
+        self.receiving[uid] += 1
+        try:
+            yield
+        finally:
+            self.receiving[uid] -= 1
+            if not self.receiving[uid]:
+                del self.receiving[uid]
 
     def clear_cache(self):
         if self.expiry:
@@ -309,7 +321,8 @@ class Gateway:
             for u in self.db.execute(
                 "SELECT * FROM td_uploads WHERE touched < unixepoch()-86400"
             ).fetchall():
-                self.abort(u["key"], u["id"])
+                if u["id"] not in self.receiving:
+                    self.abort(u["key"], u["id"])
         keep = {
             r[0]
             for r in self.db.execute(

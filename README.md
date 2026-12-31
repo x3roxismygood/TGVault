@@ -246,7 +246,7 @@ En Windows, `umask` no limita las ACL de NTFS. Antes de vincular Telegram, revis
 ## Problemas conocidos
 
 - Si no hay red o Telegram impone una pausa, la web y la cola local siguen disponibles. Consulta `status` y deja espacio libre para las subidas. Los archivos que solo estén en Telegram deberán esperar a la reconexión.
-- Si una subida queda a medias, vuelve a subir el archivo al mismo destino. La nueva subida sustituye a la incompleta.
+- Una subida activa conserva su nombre. Puedes reanudarla con su identificador desde la misma sesión web o iniciar otra con el mismo destino tras cinco minutos de inactividad. Mientras el servidor recibe un bloque, la reserva sigue activa.
 - Si la carpeta original está en la papelera o ya no existe, busca el elemento restaurado en la raíz.
 - Si una vista previa lleva 15 minutos inactiva, vuelve a abrirla para obtener otro enlace.
 - Si aparece `Invalid tgvault uri`, abre `/api/ui/refresh` en tu dirección de TGVault.

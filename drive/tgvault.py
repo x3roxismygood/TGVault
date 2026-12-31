@@ -432,14 +432,15 @@ class UI:
             )
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
-            async with self.gw.slots:
-                return await upload(
-                    self.gw,
-                    uid,
-                    int(index),
-                    await req.read(),
-                    req.headers.get("X-TGV-Sealed") == "1",
-                )
+            with self.gw.receiving_block(uid):
+                async with self.gw.slots:
+                    return await upload(
+                        self.gw,
+                        uid,
+                        int(index),
+                        await req.read(),
+                        req.headers.get("X-TGV-Sealed") == "1",
+                    )
         if op == "PUT file/content":
             item = resolve(db, req.query["uri"])
             async with self.gw.slots:
@@ -484,7 +485,9 @@ class UI:
                 raise ValueError(
                     "Desbloquea la clave de cifrado en Ajustes → Preferencias"
                 )
-            return create_session(db, data, recipient)
+            return create_session(
+                db, data, recipient, client=sid, receiving=self.gw.receiving
+            )
         if op == "POST file/create":
             scheme = client_scheme(data["uri"])
             parent, name = resolve(db, data["uri"], parent=True)
@@ -493,7 +496,12 @@ class UI:
             if data["type"] == "folder":
                 with db:
                     return describe(db, create(db, parent, name)["Id"], scheme=scheme)
-            uid = create_session(db, {"uri": data["uri"], "size": 0})["session_id"]
+            uid = create_session(
+                db,
+                {"uri": data["uri"], "size": 0},
+                client=sid,
+                receiving=self.gw.receiving,
+            )["session_id"]
             await upload(self.gw, uid, 0, b"")
             return describe(db, resolve(db, data["uri"]), scheme=scheme)
         if op == "POST file/url":

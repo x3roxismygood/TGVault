@@ -323,7 +323,10 @@ def listing(db, params):
     }
 
 
-def create_session(db, body, recipient=""):
+UPLOAD_IDLE = 300
+
+
+def create_session(db, body, recipient="", *, client=None, receiving=()):
     size = int(body["size"])
     if not 0 <= size <= POLICY["max_size"]:
         raise ValueError("Tamaño fuera de límites")
@@ -332,17 +335,45 @@ def create_session(db, body, recipient=""):
         if child(db, parent, name):
             raise ValueError("Ya existe ese archivo")
         previous = db.execute(
-            "SELECT upload FROM td_pending WHERE parent=? AND name=?", (parent, name)
+            """SELECT p.upload,p.size,c.client,u.touched
+            FROM td_pending p JOIN td_uploads u ON u.id=p.upload
+            LEFT JOIN td_upload_clients c ON c.upload=p.upload
+            WHERE p.parent=? AND p.name=?""",
+            (parent, name),
         ).fetchone()
+        resume = False
         if previous:
-            db.execute("DELETE FROM td_staging WHERE upload=?", (previous[0],))
-            db.execute("DELETE FROM td_uploads WHERE id=?", (previous[0],))
-        uid = context(size, recipient) if recipient else str(uuid.uuid4())
-        db.execute(
-            "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
-            (uid, "data/" + uuid.uuid4().hex),
-        )
-        db.execute("INSERT INTO td_pending VALUES(?,?,?,?)", (uid, parent, name, size))
+            uid = previous["upload"]
+            private = CONTEXT.fullmatch(uid)
+            resume = (
+                client
+                and previous["client"] == client
+                and body.get("session_id") == uid
+                and previous["size"] == size
+                and (private[2] if private else "") == recipient
+            )
+            if resume:
+                db.execute(
+                    "UPDATE td_uploads SET touched=unixepoch() WHERE id=?", (uid,)
+                )
+            elif uid in receiving or time.time() - previous["touched"] < UPLOAD_IDLE:
+                raise ValueError(
+                    "Ya hay una subida activa con ese nombre. Reanúdala o espera cinco minutos de inactividad."
+                )
+            else:
+                db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
+                db.execute("DELETE FROM td_uploads WHERE id=?", (uid,))
+        if not resume:
+            uid = context(size, recipient) if recipient else str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
+                (uid, "data/" + uuid.uuid4().hex),
+            )
+            db.execute(
+                "INSERT INTO td_pending VALUES(?,?,?,?)", (uid, parent, name, size)
+            )
+            if client:
+                db.execute("INSERT INTO td_upload_clients VALUES(?,?)", (uid, client))
     return {
         "uri": body["uri"],
         "session_id": uid,
