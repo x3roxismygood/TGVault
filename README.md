@@ -139,7 +139,7 @@ python -m drive serve
 
 1. Detén el servicio y haz una [copia completa](#copias-de-seguridad) antes de actualizar. Conserva también la versión anterior del programa.
 2. Actualiza el código con `git pull --ff-only` o extrae el ZIP en una carpeta nueva conservando la misma ubicación de `TD_HOME`.
-3. En Windows abre `TGVault.cmd`. Si cambió `requirements.txt`, el lanzador reinstala las dependencias. En Linux o macOS activa el entorno virtual, ejecuta `python -m pip install -r requirements.txt` y luego `python -m drive serve`. Con Docker usa `docker compose up -d --build` desde el mismo proyecto y conserva el volumen.
+3. En Windows abre `TGVault.cmd`. Si cambió `requirements.txt`, el lanzador reinstala las dependencias. En Linux o macOS activa el entorno virtual, ejecuta `python -m pip install -r requirements.txt` y luego `python -m drive serve`. Con Docker usa `docker compose up -d --build` desde el mismo proyecto y conserva los volúmenes `store` y `keys`.
 4. La base de datos se actualiza al iniciar el servidor. Comprueba `status` y abre un archivo conocido. No vuelvas a ejecutar `init`.
 
 ## Comandos
@@ -175,6 +175,7 @@ Salvo `status`, detén el servidor antes de usar estos comandos de gestión.
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
 | `TD_HOME` | `state` (Docker: `/state`) | Carpeta de datos |
+| `TD_KEY_DIR` | `~/.local/share/tgvault` (Docker: `/keys`) | Directorio de la clave del servidor en Linux y macOS. Elígelo antes de activar el cifrado y mantenlo fuera de `TD_HOME` |
 | `TD_LISTEN` | `127.0.0.1:5212` (Docker: `0.0.0.0:5212`) | Dirección y puerto de escucha. Para IPv6 usa corchetes, por ejemplo `[::1]:5212` |
 | `TD_SITE` | `http://127.0.0.1:5212` | URL pública, usada por `init` y `web-setup` |
 | `TD_TRUSTED_PROXIES` | Vacío | IP de los proxies de confianza separadas por comas |
@@ -207,6 +208,10 @@ Elige el modo en **Ajustes → Preferencias**. Todos requieren nombre de usuario
 
 > **Estándar**. Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos.
 
+En Aumentada y Máxima, TGVault cifra también `tgvault.db` con SQLCipher. Si ya usas uno de estos modos, la conversión se hace en el siguiente arranque. Deja espacio libre para una segunda copia de la base. TGVault comprueba la copia cifrada antes de sustituir la anterior. Al volver a Estándar se conserva el cifrado local, pero las próximas copias de Telegram serán legibles.
+
+La clave local es independiente de tu contraseña de cifrado, clave SSH o llave de acceso. El servidor puede abrir la base al reiniciarse y completar la cola con el navegador cerrado. La clave local no se envía a Telegram.
+
 Las instalaciones que usaban cifrado en el servidor pasan a Estándar para las nuevas subidas. Antes de actualizar, guarda una copia completa de `state`. Si tienes bloques antiguos cifrados en el servidor, conserva sus claves y elige Aumentada o Máxima para sincronizar la base de datos. El cambio se aplica a escrituras nuevas. La protección indicada en cada archivo se mantiene al moverlo, copiarlo o restaurarlo de la papelera. Para proteger un archivo anterior, vuelve a subirlo.
 
 En **Ajustes → Preferencias**, el modo activo aparece en azul. Pulsa **Configurar** para elegir otro o **Modificar** para gestionar el actual.
@@ -223,6 +228,8 @@ Si pierdes la clave, detén el servidor y ejecuta `privacy-reset --confirm`. La 
 
 ## Importar desde T-Drive
 
+TGVault guarda la estructura de carpetas y las referencias a los archivos en `TD_HOME/instance/tgvault.db`. Si actualizas una instalación anterior, al arrancar convierte su base de datos en una copia aparte y conserva la cuenta, la configuración, la papelera y la cola. Mientras exista `tgvault.db`, el archivo anterior no se vuelve a importar. Conserva el original en un lugar seguro y evita arrancar dos versiones sobre la misma instalación.
+
 Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la misma cuenta de Telegram.
 
 - **Windows:** colócala junto a `TGVault.cmd` antes del primer arranque.
@@ -232,13 +239,15 @@ Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la mism
 docker compose run --rm -v "${PWD}/T-Drive_FileSystem.db:/import.db:ro" drive init --import-db /import.db
 ```
 
+Al crear la cuenta, `init` busca primero la base en `TD_HOME` y luego en el directorio de trabajo. Si la encuentra, avisa antes de pedir el nombre de usuario. También puedes indicar la ruta con `--import-db`. El original se abre solo para lectura. Si usas `--restore-index`, se omite la búsqueda.
+
 La base de datos no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
 
 ## Copias de seguridad
 
 ### Base de datos en Mensajes guardados
 
-En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra la copia para la contraseña de Aumentada o la clave de Máxima. En Estándar guarda una copia SQLite sin cifrar. La base de datos SQLite local sigue disponible para sincronizar con el navegador cerrado. Actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
+En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra la copia para la contraseña de Aumentada o la clave de Máxima. En Estándar guarda una copia SQLite sin cifrar. La base de datos SQLite local sigue disponible para sincronizar con el navegador cerrado. Actualiza `tgvault.db.tgv` editando el mismo mensaje. También reconoce las copias anteriores llamadas `T-Drive_FileSystem.db.tgv`. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
 
 La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. La foto de perfil, las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
 
@@ -253,7 +262,7 @@ Pulsa Intro sin escribir nada para cancelar. Puedes volver a ejecutar `login` co
 Si ya descargaste la base de datos, usa `init --restore-index ARCHIVO` y vincula la misma cuenta. Para una copia antigua cifrada por el servidor, añade `--master-key CLAVE` con la ruta de su clave original.
 
 ```powershell
-.\TGVault.cmd init --restore-index "T-Drive_FileSystem.db.tgv"
+.\TGVault.cmd init --restore-index "tgvault.db.tgv"
 .\TGVault.cmd start
 ```
 
@@ -261,7 +270,11 @@ En Linux o macOS sustituye `.\TGVault.cmd` por `python -m drive`. Crea el nuevo 
 
 ### Copia completa
 
-Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene la base de datos, la cola, las claves y la sesión de Telegram.
+Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene la base de datos, la cola, la sesión de Telegram y, si activaste el cifrado local, `instance/local.key`.
+
+- En Windows, DPAPI protege `local.key`. Usa la misma cuenta de Windows y el mismo equipo para abrir esa copia local.
+- En Linux y macOS, guarda por separado `TD_KEY_DIR/host.key`. En Docker Compose conserva también el volumen `keys`. Al cambiar de servidor, restaura esa clave antes de arrancar.
+- Si pierdes el acceso a la clave local, instala TGVault en un directorio nuevo y restaura la copia de Mensajes guardados con la credencial que la protegía. Las subidas que seguían en cola no están en esa copia.
 
 Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin ejecutar `init`.
 

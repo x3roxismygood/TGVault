@@ -3,7 +3,6 @@
 import base64
 import json
 import mimetypes
-import sqlite3
 import time
 import uuid
 from datetime import UTC, datetime
@@ -25,6 +24,7 @@ from .catalog import (
     set_meta,
     unique,
 )
+from .database import INTEGRITY_ERRORS
 from .gateway import sha
 from .privacy import CONTEXT, context
 from .privacy import overhead as frame_size
@@ -96,9 +96,9 @@ def resolve(db, uri, *, parent=False, create_dirs=False):
             entry = create(db, item, name)
         if not entry:
             raise ValueError("No se encuentra la ruta")
-        item = entry["Id"]
+        item = entry["id"]
     if parent:
-        if not node(db, item)["IsFolder"]:
+        if not node(db, item)["folder"]:
             raise ValueError("Destino incorrecto")
         return item, names[-1]
     return item
@@ -111,11 +111,11 @@ def uri_for(db, item, scheme="tgvault", *, known=None, paths=None):
     while item not in paths:
         row = known[item] if known is not None else node(db, item)
         trail.append(row)
-        item = row["ParentId"]
+        item = row["parent"]
     path = paths[item]
     for row in reversed(trail):
-        path = path.rstrip("/") + "/" + quote(row["label"], safe="")
-        paths[row["Id"]] = path
+        path = path.rstrip("/") + "/" + quote(row["name"], safe="")
+        paths[row["id"]] = path
     return path
 
 
@@ -126,12 +126,12 @@ def live_folder(db, item, *, known=None):
             return False
         seen.add(item)
         if known is not None:
-            if item not in known or not known[item]["IsFolder"]:
+            if item not in known or not known[item]["folder"]:
                 return False
-            item = known[item]["ParentId"]
+            item = known[item]["parent"]
             continue
         row = db.execute(
-            "SELECT ParentId FROM FSitems JOIN td_map ON item=Id WHERE Id=? AND IsFolder=1",
+            "SELECT parent FROM entries WHERE id=? AND folder=1",
             (item,),
         ).fetchone()
         if not row:
@@ -147,13 +147,13 @@ def original_paths(db, rows, scheme):
         sql = (
             """WITH RECURSIVE ancestors(id) AS (
             SELECT parent FROM td_trash
-            UNION SELECT f.ParentId FROM FSitems f JOIN ancestors a ON f.Id=a.id
-            WHERE f.Id NOT IN ('0','trash')
+            UNION SELECT f.parent FROM entries f JOIN ancestors a ON f.id=a.id
+            WHERE f.id NOT IN ('0','trash')
         ) """
             + NODES
-            + "JOIN ancestors a ON f.Id=a.id"
+            + "JOIN ancestors a ON f.id=a.id"
         )
-        known = {r["Id"]: r for r in db.execute(sql)}
+        known = {r["id"]: r for r in db.execute(sql)}
         for parent in parents:
             if live_folder(db, parent, known=known):
                 uri_for(db, parent, scheme, known=known, paths=paths)
@@ -184,14 +184,13 @@ def describe(
     row = known[item] if known is not None else node(db, item)
     uri = uri_for(db, item, scheme, known=known, paths=paths)
     attrs = json.loads(row["attrs"] or "{}")
-    if not row["IsFolder"]:
+    if not row["folder"]:
         attrs["thumb:disabled"] = ""
         attrs["tgv:mode"] = row["mode"] or "unknown"
         protection = {
             "standard": "Estándar",
             "enhanced": "Aumentada",
             "maximum": "Máxima",
-            "import": "T-Drive",
             "inherited": "Cifrado anterior",
         }.get(row["mode"], "Desconocido")
         if row["context"]:
@@ -201,7 +200,8 @@ def describe(
             protection += ": " + attrs["tgv:recipient"][:8]
         else:
             attrs.pop("tgv:recipient", None)
-        attrs["tag:" + protection] = "#199DE3"
+        if row["mode"] != "import":
+            attrs["tag:" + protection] = "#199DE3"
     if row["old_name"]:
         parent = row["old_parent"]
         if originals is not None:
@@ -213,11 +213,11 @@ def describe(
         )
     result = {
         "id": item,
-        "name": row["label"],
-        "type": int(row["IsFolder"]),
-        "size": row["Size"] or 0,
-        "created_at": timestamp(row["TimeCreation"]),
-        "updated_at": timestamp(row["TimeUpdate"] or row["TimeCreation"]),
+        "name": row["name"],
+        "type": int(row["folder"]),
+        "size": row["size"] or 0,
+        "created_at": timestamp(row["created"]),
+        "updated_at": timestamp(row["updated"] or row["created"]),
         "path": uri,
         "capability": BIN_CAP if uri.startswith(f"{scheme}://trash/") else CAP,
         "owned": True,
@@ -246,8 +246,8 @@ def describe(
 
 
 TREE = """WITH RECURSIVE tree(id) AS (
-    SELECT Id FROM FSitems WHERE ParentId=?
-    UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
+    SELECT id FROM entries WHERE parent=?
+    UNION SELECT f.id FROM entries f JOIN tree ON f.parent=tree.id
     ) """
 
 
@@ -258,17 +258,15 @@ def descendants(db, item):
 def matches(row, query):
     terms = query.get("name", [])
     check = any if "name_op_or" in query else all
-    if terms and not check(t.casefold() in row["label"].casefold() for t in terms):
+    if terms and not check(t.casefold() in row["name"].casefold() for t in terms):
         return False
-    if "type" in query and query["type"][0] != (
-        "folder" if row["IsFolder"] else "file"
-    ):
+    if "type" in query and query["type"][0] != ("folder" if row["folder"] else "file"):
         return False
     if "category" in query:
         category = query["category"][0]
-        mime = mimetypes.guess_type(row["label"])[0] or ""
+        mime = mimetypes.guess_type(row["name"])[0] or ""
         if (
-            row["IsFolder"]
+            row["folder"]
             or (
                 category == "document"
                 and not mime.startswith(("text/", "application/"))
@@ -276,12 +274,8 @@ def matches(row, query):
             or (category != "document" and not mime.startswith(category + "/"))
         ):
             return False
-    for name, key in (
-        ("size", "Size"),
-        ("created", "TimeCreation"),
-        ("updated", "TimeUpdate"),
-    ):
-        val = row[key] or 0
+    for name in ("size", "created", "updated"):
+        val = row[name] or 0
         if name + "_gte" in query and val < int(query[name + "_gte"][0]):
             return False
         if name + "_lte" in query and val > int(query[name + "_lte"][0]):
@@ -294,24 +288,24 @@ def listing(db, params):
     folder = resolve(db, uri)
     query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
     sql = (
-        TREE + NODES + "JOIN tree ON tree.id=f.Id"
+        TREE + NODES + "JOIN tree ON tree.id=f.id"
         if query
-        else NODES + "WHERE f.ParentId=?"
+        else NODES + "WHERE f.parent=?"
     )
-    known = {r["Id"]: r for r in db.execute(sql, (folder,))}
+    known = {r["id"]: r for r in db.execute(sql, (folder,))}
     rows = [r for r in known.values() if not query or matches(r, query)]
     order = {
-        "name": "label",
-        "size": "Size",
-        "created_at": "TimeCreation",
-        "updated_at": "TimeUpdate",
+        "name": "name",
+        "size": "size",
+        "created_at": "created",
+        "updated_at": "updated",
     }
-    field = order.get(params.get("order_by"), "label")
+    field = order.get(params.get("order_by"), "name")
     rows.sort(
-        key=lambda r: r[field].casefold() if field == "label" else r[field] or 0,
+        key=lambda r: r[field].casefold() if field == "name" else r[field] or 0,
         reverse=params.get("order_direction") == "desc",
     )
-    rows.sort(key=lambda r: not r["IsFolder"])
+    rows.sort(key=lambda r: not r["folder"])
     page = max(0, int(params.get("page", 0)))
     limit = min(1000, max(1, int(params.get("page_size") or 100)))
     scheme = client_scheme(uri)
@@ -323,7 +317,7 @@ def listing(db, params):
         "files": [
             describe(
                 db,
-                r["Id"],
+                r["id"],
                 scheme=scheme,
                 known=known,
                 paths=paths,
@@ -465,7 +459,7 @@ async def upload(gw, uid, index, body, sealed=False):
                     "INSERT INTO td_receipts VALUES(?,?,?,unixepoch()+86400)",
                     (uid, row["key"], index + 1),
                 )
-        except (ValueError, sqlite3.IntegrityError):
+        except (ValueError, *INTEGRITY_ERRORS):
             with db:
                 gw.abort(row["key"], uid)
             raise
@@ -477,13 +471,14 @@ def erase(gw, item):
         raise ValueError("Carpeta protegida")
     for current in [i for (i,) in descendants(db, item)] + [item]:
         key = node(db, current)["source"]
-        db.execute("DELETE FROM td_map WHERE item=?", (current,))
         db.execute("DELETE FROM td_metadata WHERE item=?", (current,))
         db.execute("DELETE FROM td_trash WHERE item=?", (current,))
-        db.execute("DELETE FROM FSitems WHERE Id=?", (current,))
+        db.execute("DELETE FROM entries WHERE id=?", (current,))
         if (
             key
-            and not db.execute("SELECT 1 FROM td_map WHERE source=?", (key,)).fetchone()
+            and not db.execute(
+                "SELECT 1 FROM entries WHERE source=?", (key,)
+            ).fetchone()
         ):
             gw.retire(key)
 
@@ -492,13 +487,13 @@ def duplicate(db, row, target):
     created = create(
         db,
         target,
-        unique(db, target, row["label"], folder=row["IsFolder"]),
+        unique(db, target, row["name"], folder=row["folder"]),
         row["source"],
-        row["Size"] or 0,
+        row["size"] or 0,
     )
-    if row["IsFolder"]:
-        for r in db.execute(NODES + "WHERE f.ParentId=?", (row["Id"],)).fetchall():
-            duplicate(db, r, created["Id"])
+    if row["folder"]:
+        for r in db.execute(NODES + "WHERE f.parent=?", (row["id"],)).fetchall():
+            duplicate(db, r, created["id"])
 
 
 def change(gw, op, body):
@@ -507,14 +502,12 @@ def change(gw, op, body):
         row = node(db, resolve(db, body["uri"]))
         return describe(
             db,
-            move(db, row, row["ParentId"], body["new_name"])["Id"],
+            move(db, row, row["parent"], body["new_name"])["id"],
             scheme=client_scheme(body["uri"]),
         )
     if op == "DELETE file/trash":
         # El árbol real decide qué se elimina. Cada raíz incluye a sus descendientes.
-        roots = db.execute(
-            "SELECT Id FROM FSitems WHERE ParentId=?", (TRASH,)
-        ).fetchall()
+        roots = db.execute("SELECT id FROM entries WHERE parent=?", (TRASH,)).fetchall()
         for (item,) in roots:
             erase(gw, item)
         db.execute("DELETE FROM td_trash")
@@ -544,13 +537,13 @@ def change(gw, op, body):
             else:
                 db.execute(
                     "INSERT OR REPLACE INTO td_trash VALUES(?,?,?,unixepoch())",
-                    (item, row["ParentId"], row["label"]),
+                    (item, row["parent"], row["name"]),
                 )
                 move(
                     db,
                     row,
                     TRASH,
-                    unique(db, TRASH, row["label"], folder=row["IsFolder"]),
+                    unique(db, TRASH, row["name"], folder=row["folder"]),
                 )
         elif op == "POST file/restore":
             target = row["old_parent"]
@@ -562,7 +555,7 @@ def change(gw, op, body):
                 db,
                 row,
                 target,
-                unique(db, target, row["old_name"], folder=row["IsFolder"]),
+                unique(db, target, row["old_name"], folder=row["folder"]),
             )
             db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "POST file/move":
@@ -574,7 +567,7 @@ def change(gw, op, body):
             if body.get("copy"):
                 duplicate(db, row, target)
             else:
-                move(db, row, target, row["label"])
+                move(db, row, target, row["name"])
                 db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "PATCH file/metadata":
             attrs = json.loads(row["attrs"] or "{}")

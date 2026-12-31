@@ -325,6 +325,8 @@ class Preferences:
                 or db.execute("SELECT 1 FROM td_uploads LIMIT 1").fetchone()
             ):
                 raise web.HTTPConflict()
+            if mode in ("enhanced", "maximum"):
+                db.encrypt()
             with db:
                 method = proof["method"]
                 if not meta(db, "index_id"):
@@ -358,7 +360,7 @@ class Preferences:
             self.db.execute(
                 """SELECT p.key,p.context FROM td_private p JOIN td_formats f USING(key)
             WHERE f.mode='maximum' AND p.context LIKE ? AND EXISTS
-            (SELECT 1 FROM td_map WHERE source=p.key)""",
+            (SELECT 1 FROM entries WHERE source=p.key)""",
                 ("v1.%." + meta(self.db, "recipient", "") + ".%",),
             )
         )
@@ -485,12 +487,7 @@ class Preferences:
             new = "data/" + uuid.uuid4().hex
             gw.publish(new, parts, sha("".join(p["digest"] for p in parts).encode()))
             self.db.execute("INSERT INTO td_private VALUES(?,?,?)", (new, token, size))
-            self.db.execute(
-                """UPDATE FSitems SET MessageId=0,RemoteId=NULL,RemoteUniqueId=NULL,IdInMessage=NULL
-                WHERE Id IN (SELECT item FROM td_map WHERE source=?)""",
-                (key,),
-            )
-            self.db.execute("UPDATE td_map SET source=? WHERE source=?", (new, key))
+            self.db.execute("UPDATE entries SET source=? WHERE source=?", (new, key))
             self.db.execute("DELETE FROM temp.td_rekey WHERE token=?", (token,))
             gw.retire(key)
 

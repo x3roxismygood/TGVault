@@ -2,7 +2,6 @@ import asyncio
 import io
 import json
 import secrets
-import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -20,10 +19,12 @@ from .backup import (
     read_master_key,
     snapshot,
 )
-from .catalog import DB_NAME, meta, set_meta, sync
+from .catalog import DB_NAME, OLD_DB, meta, set_meta
 from .console import prompt
+from .database import DB_ERRORS
 from .gateway import sha
 
+BACKUP_NAMES = (DB_NAME + ".tgv", OLD_DB + ".tgv")
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
 
@@ -117,7 +118,7 @@ async def recover_index(root, db, client, owner):
         for msg in messages
         if msg.chat_id == owner
         and msg.document
-        and msg.file.name == DB_NAME + ".tgv"
+        and msg.file.name in BACKUP_NAMES
         and index_marker(msg.raw_text)
     ]
     if not copies:
@@ -137,6 +138,8 @@ async def recover_index(root, db, client, owner):
             raise TelegramInputError("Restauración cancelada")
         choice = int(answer)
     msg = copies[choice - 1]
+    if msg.file.name == OLD_DB + ".tgv":
+        print(f"Si restauras esta copia, se convertirá a {DB_NAME}.")
     payload = None
     print("Detén la instalación anterior antes de restaurar la base de datos.")
     while True:
@@ -199,7 +202,7 @@ async def recover_index(root, db, client, owner):
         install_index(root, db, plain, key, msg, sha(payload))
     except ValueError as exc:
         raise TelegramInputError(str(exc)) from None
-    except (sqlite3.Error, OSError):
+    except (*DB_ERRORS, OSError):
         raise TelegramInputError(
             "No se pudo instalar la base de datos. Revisa el disco y los permisos"
         ) from None
@@ -355,7 +358,7 @@ class Telegram:
                     msg.chat_id != self.owner
                     or index_marker(msg.raw_text) != marker
                     or not msg.document
-                    or msg.file.name != name
+                    or msg.file.name not in BACKUP_NAMES
                 ):
                     raise TelegramInputError(
                         "El mensaje de la base de datos ha cambiado"
@@ -519,7 +522,6 @@ async def save_snapshot(gw):
     if not meta(db, "index_id"):
         with db:
             set_meta(db, "index_id", secrets.token_hex(16))
-    sync(db)
     copy = await asyncio.to_thread(snapshot, gw.spool.parent, meta(db, "index_digest"))
     if not copy:
         return
@@ -558,7 +560,7 @@ async def worker(gw):
                 print(f"Base de datos sin sincronizar. {exc}.", flush=True)
                 last = gw.db.total_changes
                 retry = time.monotonic() + 60
-            except (OSError, sqlite3.Error, errors.RPCError, ValueError) as exc:
+            except (OSError, *DB_ERRORS, errors.RPCError, ValueError) as exc:
                 print(
                     f"Copia pendiente ({type(exc).__name__}). Se reintentará automáticamente.",
                     flush=True,

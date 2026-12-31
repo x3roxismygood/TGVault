@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
@@ -14,11 +15,78 @@ from telethon import errors
 from drive import __main__ as cli
 from drive import backup, telegram
 from drive.backup import restore_index, snapshot
-from drive.catalog import DB_NAME, create, meta, move, open_db, set_meta
+from drive.catalog import (
+    DB_NAME,
+    OLD_DB,
+    OLD_TABLES,
+    create,
+    meta,
+    move,
+    open_db,
+    set_meta,
+)
 from drive.files import resolve
 from drive.gateway import Gateway
 from drive.telegram import Telegram, bind, sync_index, upload_one
 from drive.tgvault import setup
+
+
+@pytest.mark.asyncio
+async def test_failed_encryption_preserves_catalog(tmp_path, monkeypatch):
+    await setup(tmp_path, "prueba", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    path = root / DB_NAME
+
+    def busy(source, target):
+        assert target == path
+        raise PermissionError
+
+    with closing(open_db(root)) as db:
+        gw = Gateway(root, db, None)
+        original = path.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(type(path), "replace", busy)
+            with pytest.raises(PermissionError):
+                db.encrypt()
+        assert path.read_bytes() == original
+        assert meta(db, "mode") == "standard"
+        gw.clean()
+        db.encrypt()
+        assert meta(db, "username") == "prueba"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["enhanced", "maximum"])
+async def test_local_encryption_after_upgrade(tmp_path, mode):
+    await setup(tmp_path, "prueba", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    path = root / DB_NAME
+    with closing(open_db(root)) as db, db:
+        set_meta(db, "mode", mode)
+        create(db, "0", "Carpeta confidencial")
+        db.execute("INSERT INTO td_uploads VALUES('part','key',unixepoch())")
+    assert path.read_bytes().startswith(backup.SQLITE)
+    with closing(open_db(root)) as db:
+        assert resolve(db, "tgvault://my/Carpeta%20confidencial")
+        assert db.execute("SELECT key FROM td_uploads").fetchone()[0] == "key"
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        with db:
+            create(db, "0", "Otra carpeta")
+    encrypted = path.read_bytes()
+    assert not encrypted.startswith(backup.SQLITE)
+    assert b"Carpeta confidencial" not in encrypted and b"Otra carpeta" not in encrypted
+    with closing(sqlite3.connect(path)) as plain, pytest.raises(sqlite3.DatabaseError):
+        plain.execute("SELECT name FROM entries").fetchall()
+    cli.status(root)
+    with closing(open_db(root)) as db:
+        assert resolve(db, "tgvault://my/Otra%20carpeta")
+    (root / "local.key").write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="clave local"):
+        open_db(root)
+    (root / "local.key").unlink()
+    with pytest.raises(ValueError, match="clave local"):
+        open_db(root)
+    assert path.read_bytes() == encrypted and not (root / "local.key").exists()
 
 
 @pytest_asyncio.fixture
@@ -396,17 +464,45 @@ async def test_standard_without_server_key(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_restore_standard_from_telegram(login):
+@pytest.mark.parametrize("previous", [False, True])
+async def test_restore_standard_from_telegram(login, previous):
     root, client, key = login
     archive = client.download_media.return_value
     plain = backup.decrypt_index(archive, key.read_bytes())
-    client.download_media.return_value = plain
     msg = client.get_messages.return_value[0]
+    if previous:
+        msg.file.name = OLD_DB + ".tgv"
+        with closing(sqlite3.connect(":memory:")) as saved:
+            saved.deserialize(plain)
+            saved.executescript(
+                OLD_TABLES
+                + """
+                INSERT INTO FSitems(Id,ParentId,Name,IsFolder,Size)
+                    SELECT id,parent,name,folder,size FROM entries;
+                INSERT INTO td_map(item,source,display_name) SELECT id,source,name FROM entries;
+                DROP TABLE entries;
+                PRAGMA user_version=0;
+            """
+            )
+            plain = saved.serialize()
+    client.download_media.return_value = plain
     msg.document.size = len(plain)
     telegram.prompt.return_value = "RESTAURAR"
     with closing(open_db(root)) as db:
-        async with telegram.connect(root, db, "login"):
+        async with telegram.connect(root, db, "login") as remote:
             assert meta(db, "mode") == "standard"
             assert resolve(db, "tgvault://my/Recuperada")
             assert not (root / "master.key").exists()
+            if previous:
+                client.get_messages.return_value = msg
+
+                async def edit(peer, message, *, file, **kwargs):
+                    assert message == msg.id and file.name == "tgvault.db.tgv"
+                    msg.document.size = len(file.getvalue())
+                    return msg
+
+                client.edit_message.side_effect = edit
+                await sync_index(Gateway(root, db, remote))
+                client.edit_message.assert_awaited_once()
+                client.send_file.assert_not_awaited()
     telegram.prompt.assert_awaited_once()

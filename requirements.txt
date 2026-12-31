@@ -3,5 +3,7 @@ cryptography==51.0.1
 cryptg==0.6.1
 Pillow==13.0.0
 portalocker==4.5.0
+pywin32==311; sys_platform == "win32"
 qrcode==8.3.1
+sqlcipher3==0.7.0
 Telethon==1.46.0

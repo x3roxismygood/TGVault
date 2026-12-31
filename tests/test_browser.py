@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
-from drive.catalog import LEGACY_SCHEME, create, meta, open_db, set_meta
+from drive.catalog import DB_NAME, LEGACY_SCHEME, create, meta, open_db, set_meta
 from drive.gateway import Gateway
 from drive.telegram import bind, sync_index, upload_one
 from drive.tgvault import running, setup
@@ -261,6 +261,7 @@ async def test_protected_download(
         await playwright.expect(page.locator(".option.on")).to_contain_text(
             "Desbloqueado", timeout=12000
         )
+        assert b"Prueba.txt" not in (tmp_path / "instance" / DB_NAME).read_bytes()
         await page.reload()
         await page.locator(".option.on").filter(has_text="Bloqueado").wait_for()
         await page.locator(f'[data-mode="{mode}"]').click()
@@ -344,6 +345,9 @@ async def test_protected_download(
                 pass
             await sync_index(gw)
             archive.write_bytes(remote.save_index.call_args.args[0])
+            assert b"Prueba.bin" not in archive.read_bytes()
+            await sync_index(gw)
+            remote.save_index.assert_awaited_once()
         home = tmp_path / "new"
         home.mkdir()
         port = unused_tcp_port_factory()
@@ -384,6 +388,7 @@ async def test_protected_download(
                 )
                 assert meta(db, "mode") == mode
                 assert not meta(db, "restore_pending")
+                assert b"Prueba.bin" not in (home / "instance" / DB_NAME).read_bytes()
                 assert {r[0] for r in db.execute("SELECT mode FROM td_formats")} == {
                     "standard",
                     mode,
@@ -649,4 +654,5 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
                 await page.locator(".option.on").filter(has_text="Bloqueado").wait_for()
                 assert meta(db, "key_method") == "passkey"
                 assert not meta(db, "restore_pending")
+                assert b"Prueba.txt" not in (home / "instance" / DB_NAME).read_bytes()
         await browser.close()

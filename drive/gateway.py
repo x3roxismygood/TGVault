@@ -79,9 +79,6 @@ class Gateway:
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
         self.policy_lock = asyncio.Lock()
-        db.execute("""CREATE TEMP TABLE IF NOT EXISTS td_rekey (
-            token TEXT, num INTEGER, size INTEGER, digest TEXT, local TEXT, touched INTEGER,
-            PRIMARY KEY(token,num))""")
         self.editing = 0
         self.load_key()
         self.slots = asyncio.Semaphore(2)

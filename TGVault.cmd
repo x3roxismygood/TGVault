@@ -21,11 +21,7 @@ if not "%~1"=="" (
   exit /b 0
 )
 if not exist "%TD_HOME%\instance" (
-  if exist "T-Drive_FileSystem.db" (
-    "%PY%" -m drive init --import-db "T-Drive_FileSystem.db"
-  ) else (
-    "%PY%" -m drive init
-  )
+  "%PY%" -m drive init
   if errorlevel 1 goto failed
 )
 title TGVault - Servidor

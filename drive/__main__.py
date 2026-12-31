@@ -3,7 +3,6 @@ import asyncio
 import getpass
 import os
 import signal
-import sqlite3
 import sys
 import time
 from contextlib import closing, suppress
@@ -14,7 +13,9 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
 from .browser import FRONTEND
-from .catalog import DB_NAME, meta, open_db, set_meta, sync
+from .catalog import DB_NAME, OLD_DB, meta, open_db, set_meta
+from .database import DB_ERRORS
+from .database import connect as connect_db
 from .telegram import (
     AUTH_ERRORS,
     WAITS,
@@ -26,9 +27,13 @@ from .telegram import (
 from .tgvault import credentials, listen_address, running, setup
 
 
+def database_path(root):
+    return root / DB_NAME if (root / DB_NAME).exists() else root / OLD_DB
+
+
 def status(root):
-    path = root / DB_NAME
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    path = database_path(root)
+    with closing(connect_db(path, readonly=True)) as db:
         print("Cuenta vinculada" if meta(db, "owner") else "Cuenta sin vincular")
         saved = meta(db, "index_time")
         if meta(db, "index_sync", "1") != "1":
@@ -121,11 +126,6 @@ async def serve(root, db, start):
                 if time.monotonic() >= cleanup:
                     gw.clean()
                     cleanup = time.monotonic() + 300
-                try:
-                    sync(db)
-                except sqlite3.OperationalError as exc:
-                    if "locked" not in str(exc):
-                        raise
                 await asyncio.sleep(3)
         finally:
             task.cancel()
@@ -154,13 +154,20 @@ async def existing_server(root):
                 address + "/version.json", allow_redirects=False
             ) as response:
                 frontend = await response.json() if response.status == 200 else {}
-        path = (root / DB_NAME).resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(path, uri=True, timeout=1)) as db:
+        with closing(connect_db(database_path(root), readonly=True, timeout=1)) as db:
             instance = meta(db, "instance")
             if instance and data["instance_id"] == instance:
                 current = data["title"] == "TGVault" and frontend == FRONTEND
                 return meta(db, "site") or address, current
-    except (ClientError, TimeoutError, ValueError, KeyError, TypeError, sqlite3.Error):
+    except (
+        ClientError,
+        TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        *DB_ERRORS,
+    ):
         return None
     return None
 
@@ -197,7 +204,7 @@ async def main():
     home = Path(os.getenv("TD_HOME", "state")).resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = home / "instance"
-    if args.action != "init" and not (root / DB_NAME).is_file():
+    if args.action != "init" and not database_path(root).is_file():
         raise ValueError("Ejecuta init antes de continuar")
     if args.action == "status":
         status(root)
@@ -227,6 +234,25 @@ async def main():
             input("Pulsa Intro para cerrar esta ventana. El servidor seguirá activo.")
         return
     try:
+        if args.action == "init":
+            if root.exists():
+                raise ValueError("Ya existe una instancia. Se ha conservado")
+            if not args.restore_index and not args.import_db:
+                args.import_db = next(
+                    (
+                        path
+                        for path in (home / OLD_DB, Path.cwd() / OLD_DB)
+                        if path.is_file()
+                    ),
+                    None,
+                )
+            if args.import_db:
+                print(f"Se ha detectado una base de T-Drive en {args.import_db}.")
+                print(
+                    f"Al crear la cuenta se convertirá a {DB_NAME}. El original se conservará."
+                )
+        elif not (root / DB_NAME).exists():
+            print(f"Actualizando la base de datos a {DB_NAME}. Se conservará {OLD_DB}.")
         if args.action in ("init", "web-setup"):
             username = input("Nombre de usuario de TGVault > ").strip()
             password = getpass.getpass("Nueva contraseña web (mínimo 12 caracteres) > ")
@@ -307,5 +333,5 @@ if __name__ == "__main__":
         raise SystemExit("Espera a que termine la pausa de Telegram")
     except errors.RPCError as exc:
         raise SystemExit(f"Telegram rechazó la operación ({type(exc).__name__})")
-    except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+    except (RuntimeError, ValueError, OSError, *DB_ERRORS) as exc:
         raise SystemExit(str(exc))

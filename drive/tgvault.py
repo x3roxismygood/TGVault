@@ -10,7 +10,6 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
 import tempfile
 import time
 import uuid
@@ -48,6 +47,7 @@ from .catalog import (
     open_db,
     set_meta,
 )
+from .database import DB_ERRORS, INTEGRITY_ERRORS
 from .files import (
     EXTS,
     ICONS,
@@ -146,15 +146,6 @@ def credentials(db, username, password, site):
         )
     salt = secrets.token_hex(16)
     with db:
-        # Older installations mirrored the explorer into td_map. An imported
-        # display name must not hide a rename made after that original import.
-        if not meta(db, "password") and not meta(db, "index_id"):
-            db.execute("""UPDATE td_map SET display_name=(
-              SELECT Name FROM FSitems WHERE Id=td_map.item)
-              WHERE item!='0' AND EXISTS (SELECT 1 FROM FSitems
-                WHERE Id=td_map.item AND Name IS NOT td_map.original_name)""")
-            db.execute("UPDATE td_map SET display_name='' WHERE item='0'")
-            db.execute("UPDATE FSitems SET ParentId='0' WHERE Id='1' AND ParentId='-1'")
         set_meta(db, "salt", salt)
         set_meta(db, "password", derive(password, salt))
         set_meta(db, "username", username.casefold())
@@ -494,7 +485,7 @@ class UI:
                     plain = decrypt_index(archive, key)
                 install_index(root, db, plain, key, msg, digest, sealed=sealed)
                 self.gw.load_key()
-            except (InvalidTag, ValueError, TypeError, KeyError, sqlite3.Error):
+            except (InvalidTag, ValueError, TypeError, KeyError, *DB_ERRORS):
                 raise web.HTTPBadRequest(
                     text="Clave o base de datos incorrecta"
                 ) from None
@@ -761,7 +752,7 @@ class UI:
             TypeError,
             KeyError,
             AttributeError,
-            sqlite3.IntegrityError,
+            *INTEGRITY_ERRORS,
             OverflowError,
         ) as exc:
             message = (
@@ -909,7 +900,7 @@ class UI:
                 raise ValueError("Nombre duplicado")
             if data["type"] == "folder":
                 with db:
-                    return describe(db, create(db, parent, name)["Id"], scheme=scheme)
+                    return describe(db, create(db, parent, name)["id"], scheme=scheme)
             if meta(db, "recipient"):
                 raise web.HTTPForbidden(
                     text="El archivo vacío debe cifrarse en el navegador"
@@ -974,8 +965,8 @@ class UI:
         await self.gw.put(key, None, 1, body)
         with db:
             if not db.execute(
-                "UPDATE td_map SET source=? WHERE item=? AND source=?",
-                (key, item, previous),
+                "UPDATE entries SET source=?,size=?,updated=unixepoch() WHERE id=? AND source=?",
+                (key, size, item, previous),
             ).rowcount:
                 self.gw.retire(key)
             else:
@@ -983,12 +974,8 @@ class UI:
                     db.execute(
                         "INSERT INTO td_private VALUES(?,?,?)", (key, token, size)
                     )
-                db.execute(
-                    "UPDATE FSitems SET Size=?,TimeUpdate=unixepoch(),MessageId=0,RemoteId=NULL,RemoteUniqueId=NULL,IdInMessage=NULL WHERE Id=?",
-                    (size, item),
-                )
                 if not db.execute(
-                    "SELECT 1 FROM td_map WHERE source=?", (previous,)
+                    "SELECT 1 FROM entries WHERE source=?", (previous,)
                 ).fetchone():
                     self.gw.retire(previous)
                 return describe(db, item, scheme=scheme)
@@ -1000,7 +987,7 @@ class UI:
             raise web.HTTPGone()
         _, item, key, download, sid = link
         row = self.db.execute(
-            "SELECT Name FROM FSitems f JOIN td_map m ON m.item=f.Id WHERE m.item=? AND m.source=?",
+            "SELECT name FROM entries WHERE id=? AND source=?",
             (item, key),
         ).fetchone()
         if (

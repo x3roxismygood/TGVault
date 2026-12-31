@@ -12,8 +12,10 @@ from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 from .catalog import (
     DB_NAME,
+    OLD_TABLES,
     SCHEMA,
     configure,
+    import_entries,
     meta,
     migrate_formats,
     open_db,
@@ -21,6 +23,7 @@ from .catalog import (
     upgrade_mode,
 )
 from .console import prompt
+from .database import SQLITE, connect
 from .gateway import master_path, sha
 from .privacy import seal
 
@@ -64,8 +67,7 @@ KEY_HEADER = b"TGVault master.key v1\n"
 # Cabecera, sal, nonce, clave y etiqueta de autenticación.
 KEY_SIZE = len(KEY_HEADER) + 16 + 12 + 32 + 16
 TABLES = (
-    "FSitems",
-    "td_map",
+    "entries",
     "td_trash",
     "td_metadata",
     "td_objects",
@@ -77,43 +79,53 @@ TABLES = (
 )
 
 
-SQLITE = b"SQLite format 3\0"
+def copy_rows(db, table, rows):
+    params = ",".join("?" for _ in rows.description)
+    db.executemany(f"INSERT INTO {table} VALUES({params})", rows)
 
 
 def snapshot(root, previous):
     # Una base nueva evita copiar sesiones y restos de filas borradas.
-    with closing(sqlite3.connect(":memory:", uri=True)) as db:
+    with (
+        closing(connect(root / DB_NAME, readonly=True)) as src,
+        closing(sqlite3.connect(":memory:")) as db,
+    ):
+        src.execute("BEGIN")
+        if src.execute(
+            "SELECT 1 FROM td_parts WHERE local IS NOT NULL LIMIT 1"
+        ).fetchone():
+            return
         db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA temp_store=MEMORY")
         db.executescript(SCHEMA)
-        db.execute(
-            "ATTACH ? AS src", ((root / DB_NAME).resolve().as_uri() + "?mode=ro",)
-        )
+        db.execute("PRAGMA user_version=1")
         with db:
-            db.execute("BEGIN")
-            if db.execute(
-                "SELECT 1 FROM src.td_parts WHERE local IS NOT NULL LIMIT 1"
-            ).fetchone():
-                return
             for table in TABLES:
                 if table == "td_retired":
                     continue
-                # El orden de las columnas puede variar en índices de T-Drive.
                 source = {
-                    r[1].lower() for r in db.execute(f"PRAGMA src.table_info({table})")
+                    r[1].lower() for r in src.execute(f"PRAGMA table_info({table})")
                 }
                 columns = ",".join(
                     r[1]
                     for r in db.execute(f"PRAGMA main.table_info({table})")
                     if r[1].lower() in source
                 )
-                db.execute(
-                    f"INSERT INTO main.{table}({columns}) SELECT {columns} FROM src.{table}"
+                copy_rows(
+                    db,
+                    f"{table}({columns})",
+                    src.execute(f"SELECT {columns} FROM {table}"),
                 )
-            db.execute(
-                f"""INSERT INTO td_meta SELECT name,value FROM src.td_meta
-                WHERE name IN ({",".join("?" for _ in SETTINGS)}) ORDER BY name""",
-                SETTINGS,
+            copy_rows(
+                db,
+                "td_meta",
+                src.execute(
+                    f"""SELECT name,value FROM td_meta
+                    WHERE name IN ({",".join("?" for _ in SETTINGS)}) ORDER BY name""",
+                    SETTINGS,
+                ),
             )
+        src.rollback()
         mode = meta(db, "mode")
         method = meta(db, "key_method")
         legacy = db.execute(
@@ -238,12 +250,14 @@ def empty_index(db, *, bound=False):
     ):
         return False
     if (
-        db.execute("""SELECT count(*) FROM FSitems WHERE Id IN ('-1','0')
-        OR (Id='1' AND Name='Documentos nuevos' AND ParentId='0')""").fetchone()[0]
-        != 3
+        db.execute("""SELECT count(*) FROM entries WHERE id='0'
+        OR (id='1' AND name='Documentos nuevos' AND parent='0' AND folder=1)""").fetchone()[
+            0
+        ]
+        != 2
     ):
         return False
-    return not db.execute("""SELECT 1 FROM FSitems WHERE Id NOT IN ('-1','0','1')
+    return not db.execute("""SELECT 1 FROM entries WHERE id NOT IN ('0','1')
         UNION ALL SELECT 1 FROM td_metadata
         UNION ALL SELECT 1 FROM td_trash
         UNION ALL SELECT 1 FROM td_objects
@@ -259,29 +273,38 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
         raise ValueError(
             "La base de datos local ha cambiado. Se cancela la restauración"
         )
-    db.execute("ATTACH ':memory:' AS saved")
-    try:
-        db.deserialize(plain, name="saved")
+    with closing(sqlite3.connect(":memory:")) as src:
+        src.execute("PRAGMA trusted_schema=OFF")
+        src.execute("PRAGMA temp_store=MEMORY")
+        src.execute("ATTACH ':memory:' AS saved")
+        src.deserialize(plain, name="saved")
+        previous = src.execute(
+            "SELECT 1 FROM saved.sqlite_schema WHERE type='table' AND name='FSitems'"
+        ).fetchone()
+        if src.execute("PRAGMA saved.user_version").fetchone()[0] > 1:
+            raise ValueError("La copia necesita una versión más reciente de TGVault")
         if key is None:
             # En Estándar la copia no está autenticada. Solo admitimos las tablas del catálogo.
             with closing(sqlite3.connect(":memory:")) as schema:
                 schema.executescript(SCHEMA)
+                if previous:
+                    schema.executescript("DROP TABLE entries;" + OLD_TABLES)
                 sql = "SELECT name,sql FROM {}.sqlite_schema WHERE type='table'"
-                if dict(db.execute(sql.format("saved"))) != dict(
+                if dict(src.execute(sql.format("saved"))) != dict(
                     schema.execute(sql.format("main"))
                 ):
                     raise ValueError("Esquema de copia incorrecto")
-            if db.execute(
+            if src.execute(
                 "SELECT 1 FROM saved.td_retired UNION ALL SELECT 1 FROM saved.td_keys LIMIT 1"
             ).fetchone():
                 raise ValueError("La copia contiene operaciones o claves locales")
-        if db.execute("PRAGMA saved.quick_check").fetchone()[0] != "ok":
+        if src.execute("PRAGMA saved.quick_check").fetchone()[0] != "ok":
             raise ValueError("La base de datos de la copia no es válida")
-        if db.execute(
+        if src.execute(
             "SELECT 1 FROM saved.sqlite_schema WHERE type IN ('trigger','view')"
         ).fetchone():
             raise ValueError("Esquema de copia incorrecto")
-        settings = dict(db.execute("SELECT name,value FROM saved.td_meta"))
+        settings = dict(src.execute("SELECT name,value FROM saved.td_meta"))
         if settings.get("mode", "inherited") not in (
             "inherited",
             "standard",
@@ -333,17 +356,26 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
             or (msg.raw_text and index_marker(msg.raw_text) != settings["index_id"])
         ):
             raise ValueError("La base de datos no corresponde a esta cuenta o mensaje")
+        if previous:
+            src.executescript(SCHEMA)
+            import_entries(src, "saved")
+        if (
+            sealed
+            or settings.get("mode") in ("enhanced", "maximum")
+            or settings.get("recipient")
+        ):
+            db.encrypt()
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             pending = Path(tmp) / "master.key"
             if key is not None:
                 pending.write_bytes(key)
             with db:
-                db.execute("DELETE FROM main.td_map")
-                db.execute("DELETE FROM main.FSitems")
+                db.execute("DELETE FROM main.entries")
                 for table in TABLES:
                     if table in ("td_keys", "td_formats") and not settings.get("mode"):
                         continue
-                    db.execute(f"INSERT INTO main.{table} SELECT * FROM saved.{table}")
+                    schema = "main" if table == "entries" and previous else "saved"
+                    copy_rows(db, table, src.execute(f"SELECT * FROM {schema}.{table}"))
                 if not settings.get("mode"):
                     migrate_formats(db)
                 for name in SETTINGS:
@@ -396,5 +428,3 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
                 ):
                     pending.replace(master_path(root, db))
                 upgrade_mode(db)
-    finally:
-        db.execute("DETACH saved")

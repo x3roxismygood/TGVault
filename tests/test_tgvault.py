@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from aiohttp import ClientSession
 
-from drive.catalog import BLOCK, LEGACY_SCHEME, open_db, sync
+from drive.catalog import BLOCK, LEGACY_SCHEME, open_db
 from drive.telegram import upload_one
 from drive.tgvault import WEB, running, setup
 
@@ -37,12 +37,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
     await setup(tmp_path, username, password, site, Path(source) if source else None)
     root = tmp_path / "instance"
     with closing(open_db(root)) as db:
-        sync(db)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
-        assert (
-            db.execute("SELECT count(*) FROM td_map").fetchone()[0]
-            == db.execute("SELECT count(*)-1 FROM FSitems").fetchone()[0]
-        )
+        assert not db.execute("""SELECT 1 FROM entries e LEFT JOIN td_objects o
+            ON e.source=o.key WHERE NOT e.folder AND o.key IS NULL""").fetchone()
         remote = MemoryRemote()
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
@@ -180,11 +177,10 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         "file/upload/" + upload["session_id"] + "/" + str(index),
                         data=body[offset : offset + BLOCK],
                     )
-                sync(db)
                 assert (await api("GET", "user/capacity"))["used"] == usage + size
                 assert (
                     db.execute(
-                        "SELECT Size FROM FSitems WHERE Name=?", (uri.split("/")[-1],)
+                        "SELECT Size FROM entries WHERE name=?", (uri.split("/")[-1],)
                     ).fetchone()[0]
                     == size
                 )
@@ -199,10 +195,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 while await upload_one(gw):
                     pass
                 assert not any(gw.spool.iterdir())
-                sync(db)
                 assert (
                     db.execute(
-                        "SELECT MessageId FROM FSitems WHERE Name=?",
+                        "SELECT message FROM entries JOIN td_parts ON source=key WHERE name=? AND num=1",
                         (uri.split("/")[-1],),
                     ).fetchone()[0]
                     > 0
@@ -215,10 +210,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 await api(
                     "POST", "file/rename", json={"uri": uri, "new_name": new_name}
                 )
-                sync(db)
                 assert (
                     db.execute(
-                        "SELECT Size FROM FSitems WHERE Name=?", (new_name,)
+                        "SELECT Size FROM entries WHERE name=?", (new_name,)
                     ).fetchone()[0]
                     == size
                 )
@@ -230,7 +224,6 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         "skip_soft_delete": True,
                     },
                 )
-                sync(db)
                 assert not db.execute(
-                    "SELECT 1 FROM FSitems WHERE Name=?", (new_name,)
+                    "SELECT 1 FROM entries WHERE name=?", (new_name,)
                 ).fetchone()

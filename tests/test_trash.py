@@ -66,5 +66,5 @@ def test_empty_nested_trash_only_once(gw):
     gw.db.execute("INSERT INTO td_trash VALUES(?,?, 'C', 1)", (child, p))
     change(gw, "DELETE file/trash", {})
     assert not gw.db.execute(
-        "SELECT 1 FROM FSitems WHERE Id IN (?,?)", (p, child)
+        "SELECT 1 FROM entries WHERE id IN (?,?)", (p, child)
     ).fetchone()

@@ -221,7 +221,7 @@ async def test_existing_index_keeps_renames(tmp_path):
     await setup(tmp_path, "user", secrets.token_hex(20), "http://localhost")
     with closing(open_db(tmp_path / "instance")) as db:
         db.execute("DELETE FROM td_meta WHERE name='password'")
-        db.execute("UPDATE FSitems SET Name='Nuevo nombre',ParentId='-1' WHERE Id='1'")
+        db.execute("UPDATE entries SET name='Nuevo nombre' WHERE id='1'")
         credentials(db, "new", secrets.token_hex(20), "http://localhost")
         assert resolve(db, "tgvault://my/Nuevo%20nombre") == "1"
 

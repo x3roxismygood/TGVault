@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:5212:5212"
     volumes:
       - store:/state
+      - keys:/keys
     environment:
       TD_TRUSTED_PROXIES: ${TD_TRUSTED_PROXIES:-}
       TD_SITE: ${TD_SITE:-http://127.0.0.1:5212}
@@ -17,3 +18,4 @@ services:
       start_period: 30s
 volumes:
   store:
+  keys:

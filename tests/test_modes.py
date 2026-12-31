@@ -306,7 +306,10 @@ async def test_migration_publishes_all_or_nothing(account):
             db.execute(
                 "INSERT INTO td_private VALUES(?,?,1)", (key, context(1, recipient))
             )
-            db.execute("INSERT INTO td_map(item,source) VALUES(?,?)", (key, key))
+            db.execute(
+                "INSERT INTO entries(id,source,parent,name,folder) VALUES(?1,?2,'0',?1,0)",
+                (key, key),
+            )
     prefs = Preferences(db)
     prefs.signers["sid", "signer"] = b"writer"
     plan = prefs.migration("sid", {"signer": "signer", "target": sha(public)})
@@ -320,7 +323,7 @@ async def test_migration_publishes_all_or_nothing(account):
         with pytest.raises(web.HTTPConflict), db:
             prefs.commit_migration(gw, "sid", proof)
         assert (
-            db.execute("SELECT count(*) FROM td_map WHERE item=source").fetchone()[0]
+            db.execute("SELECT count(*) FROM entries WHERE id=source").fetchone()[0]
             == 2
         )
         (gw.spool / str(i)).write_bytes(bytes(OVERHEAD + 1))
@@ -331,9 +334,7 @@ async def test_migration_publishes_all_or_nothing(account):
             )
     with db:
         prefs.commit_migration(gw, "sid", proof)
-    assert (
-        db.execute("SELECT count(*) FROM td_map WHERE item=source").fetchone()[0] == 0
-    )
+    assert db.execute("SELECT count(*) FROM entries WHERE id=source").fetchone()[0] == 0
     assert {
         row[0].split(".")[2] for row in db.execute("SELECT context FROM td_private")
     } == {sha(public)}

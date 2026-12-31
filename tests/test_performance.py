@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 import zipfile
 from contextlib import closing
@@ -6,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from drive.catalog import configure, open_db, set_meta
+from drive.catalog import OLD_TABLES, configure, import_tree, open_db, set_meta
 from drive.files import listing
 from drive.gateway import Gateway
 from drive.telegram import upload_one
@@ -15,15 +16,17 @@ from drive.tgvault import UI, WEB
 
 @pytest.mark.parametrize("operation", ["import", "list", "search", "nested"])
 def test_query_count_is_bounded(tmp_path, operation):
-    with closing(open_db(tmp_path)) as db:
-        db.executemany(
+    with closing(open_db(tmp_path)) as db, closing(sqlite3.connect(":memory:")) as src:
+        src.row_factory = sqlite3.Row
+        src.executescript(OLD_TABLES)
+        src.executemany(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES(?,'0','demo',1)",
             [(str(i),) for i in range(10, 40)],
         )
-        db.execute(
+        src.execute(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES('50','10','demo',1)"
         )
-        db.executemany(
+        src.executemany(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES(?,'10',?,1)",
             [(str(i), f"n{i}") for i in range(60, 80)],
         )
@@ -31,6 +34,7 @@ def test_query_count_is_bounded(tmp_path, operation):
         db.set_trace_callback(
             lambda q: queries.append(q) if q.startswith("SELECT") else None
         )
+        import_tree(db, src)
         configure(db, "http://localhost")
         if operation != "import":
             queries.clear()
