@@ -88,11 +88,14 @@ async def test_settings_and_explorer(site, width, language):
         assert not await page.get_by_text(settings["security"], exact=True).is_visible()
         await page.get_by_text(settings["preference"], exact=True).click()
         await page.locator("tgv-privacy").wait_for()
-        assert not await page.get_by_text(
-            settings["versionRetention"], exact=True
-        ).is_visible()
-        for key in ("language", "timeZone", "darkMode", "themeColor"):
+        for key in ("themeColor", "versionRetention"):
+            assert not await page.get_by_text(settings[key], exact=True).is_visible()
+        for key in ("language", "timeZone", "darkMode"):
             assert await page.get_by_text(settings[key], exact=True).is_visible()
+        for mode in ("light", "system", "dark"):
+            assert await page.locator(
+                f'.MuiContainer-root button[value="{mode}"]'
+            ).is_visible()
 
         for path in ("/shares", "/downloads", "/tasks", "/connect", "/session/signup"):
             await page.evaluate("path => history.pushState({}, '', path)", path)
