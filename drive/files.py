@@ -65,13 +65,13 @@ def timestamp(value):
     return datetime.fromtimestamp(value or 0, UTC).isoformat()
 
 
-URI_SCHEMES = ("cloudreve", "tgvault", "telegramdrive")
+URI_SCHEMES = ("tgvault", "cloudreve", "telegramdrive")
 
 
 def client_scheme(uri):
     # A cached frontend validates every tree entry against its own URI prefix.
     scheme = urlsplit(uri).scheme
-    return scheme if scheme in URI_SCHEMES else "cloudreve"
+    return scheme if scheme in URI_SCHEMES else "tgvault"
 
 
 def parts(uri):
@@ -102,7 +102,7 @@ def resolve(db, uri, *, parent=False, create_dirs=False):
     return item
 
 
-def uri_for(db, item, scheme="cloudreve", *, known=None, paths=None):
+def uri_for(db, item, scheme="tgvault", *, known=None, paths=None):
     if paths is None:
         paths = {ROOT: f"{scheme}://my/", TRASH: f"{scheme}://trash/"}
     trail = []
@@ -163,7 +163,7 @@ def describe(
     item,
     extended=False,
     *,
-    scheme="cloudreve",
+    scheme="tgvault",
     known=None,
     paths=None,
     originals=None,
@@ -272,7 +272,7 @@ def matches(row, query):
 
 
 def listing(db, params):
-    uri = params.get("uri", "cloudreve://my/")
+    uri = params.get("uri", "tgvault://my/")
     folder = resolve(db, uri)
     query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
     sql = (

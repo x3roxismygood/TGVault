@@ -1,5 +1,6 @@
 import secrets
 from contextlib import closing
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import pytest_asyncio
@@ -141,5 +142,9 @@ async def test_settings_and_explorer(site, width, language):
         await page.get_by_text(files["folderColor"], exact=True).wait_for()
         for label in (files["pin"], files["customizeIcon"]):
             assert await page.get_by_role("menuitem", name=label).is_visible()
+        scheme = "cloudreve" if mobile else "telegramdrive"
+        await page.goto(f"{url}/home?path={scheme}://my/Carpeta")
+        await page.get_by_text("Carpeta", exact=True).first.wait_for()
+        assert parse_qs(urlsplit(page.url).query)["path"] == ["tgvault://my/Carpeta"]
         assert not errors
         await browser.close()

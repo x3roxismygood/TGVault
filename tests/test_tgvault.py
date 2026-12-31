@@ -61,26 +61,57 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 resources = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
                 assert any(x.endswith(".js") for x in resources)
                 with zipfile.ZipFile(WEB) as original:
+                    entry = next(
+                        p for p in resources if "/index-" in p and p.endswith(".js")
+                    )
+                    prefix = entry.rsplit("/", 1)[0]
+                    assert prefix != "/assets"
+                    editor = next(
+                        n
+                        for n in original.namelist()
+                        if re.fullmatch(r"assets/Editor-.*\.js", n)
+                    )
+                    editor = prefix + "/" + Path(editor).name
                     async with client.get(site + "/sw.js") as worker:
                         revision = hashlib.sha256(html.encode()).hexdigest()
                         script = await worker.text()
+                        for path in [*resources, editor]:
+                            assert f'url:"{path[1:]}"' in script
                         assert f'url:"index.html",revision:"{revision}"' in script
                         assert (
                             re.sub(
                                 r'url:"index.html",revision:"[a-f0-9]+"',
                                 f'url:"index.html",revision:"{revision}"',
-                                original.read("sw.js").decode(),
+                                original.read("sw.js")
+                                .decode()
+                                .replace('"assets/', f'"{prefix[1:]}/'),
                             )
                             == script.split("// End TGVault worker", 1)[1].lstrip()
                         )
                     for path in [
                         *resources,
+                        editor,
                         "/version.json",
                         "/locales/es-ES/application.json",
                     ]:
                         async with client.get(site + path) as resource:
                             assert resource.status == 200
-                            assert await resource.read() == original.read(path[1:])
+                            expected = original.read(
+                                path.replace(prefix, "/assets")[1:]
+                            )
+                            content = await resource.read()
+                            if path == entry:
+                                assert b'="cloudreve://"' in expected
+                                assert b'="tgvault://"' in content
+                                assert editor[1:].encode() in content
+                            if path == editor:
+                                assert b'"cloudreve:"' in expected
+                                assert b'"tgvault:"' in content
+                            if path in (entry, editor):
+                                assert "immutable" in resource.headers["Cache-Control"]
+                                assert b"cloudreve:" not in content
+                            else:
+                                assert content == expected
             async with client.get(site + "/api/ui/refresh") as res:
                 assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
                 recovery = await res.text()

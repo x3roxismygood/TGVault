@@ -22,7 +22,7 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 
-from .browser import LINK_UPGRADE, refresh_ui
+from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
     child,
@@ -189,12 +189,14 @@ class UI:
         self.links = {}
         self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
-        self.index = assets.read("index.html")
+        self.index = assets.read("index.html").replace(
+            b"/assets/", b"/" + ASSET_PREFIX.encode()
+        )
+        self.index = self.index.replace(b"<head>", b"<head>" + LINK_UPGRADE.encode(), 1)
         for key, value in {
             "siteName": "TGVault",
             "siteDes": DESCRIPTION,
-            "siteScript": LINK_UPGRADE
-            + SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
+            "siteScript": SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
             + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}"></script>',
             "pwa_small_icon": "/brand/favicon.ico",
             "pwa_medium_icon": "/brand/192.png",
@@ -218,7 +220,7 @@ class UI:
             + " ".join(hashes)
         )
         # Workbox must cache the rendered page, not reuse the original ZIP's
-        # revision across changes to siteScript. Keep every other entry intact.
+        # revision across changes to siteScript.
         revision = hashlib.sha256(self.index).hexdigest().encode()
         self.worker = (
             WORKER
@@ -226,7 +228,7 @@ class UI:
             + re.sub(
                 rb'url:"index.html",revision:"[a-f0-9]+"',
                 b'url:"index.html",revision:"' + revision + b'"',
-                assets.read("sw.js"),
+                read_asset(assets, "sw.js"),
                 count=1,
             )
         )
@@ -638,6 +640,8 @@ class UI:
 
     async def static(self, req):
         name = req.match_info["name"]
+        if name.startswith(ASSET_PREFIX):
+            name = "assets/" + name[len(ASSET_PREFIX) :]
         if name == "brand/vault.js":
             return web.Response(
                 body=CLIENT,
@@ -692,7 +696,7 @@ class UI:
         elif name == "sw.js":
             content = self.worker
         else:
-            content = await asyncio.to_thread(self.assets.read, name)
+            content = await asyncio.to_thread(read_asset, self.assets, name)
         mime = (
             "text/javascript"
             if name.endswith((".js", ".mjs"))

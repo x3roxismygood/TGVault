@@ -90,7 +90,7 @@ def migrate_sessions(db):
 
 def canonical_uri(uri):
     return re.sub(
-        r"^(?:tgvault|telegramdrive)://(?=(?:my|trash)(?:[/?#]|$))", "cloudreve://", uri
+        r"^(?:cloudreve|telegramdrive)://(?=(?:my|trash)(?:[/?#]|$))", "tgvault://", uri
     )
 
 

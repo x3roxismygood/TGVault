@@ -10,7 +10,7 @@ import pytest
 from aiohttp import ClientSession
 
 from drive.catalog import create, meta, node, open_db, set_meta
-from drive.files import change, listing, resolve
+from drive.files import change, client_scheme, describe, listing, resolve, uri_for
 from drive.gateway import Gateway
 from drive.tgvault import WEB, credentials, running, setup
 
@@ -55,11 +55,21 @@ def test_bookmarks_survive_upgrade(tmp_path):
     ]
     with closing(open_db(tmp_path)) as db, db:
         set_meta(db, "pins", json.dumps(pins))
-    pins[0]["uri"] = "cloudreve://my/M%C3%BAsica?category=audio"
-    pins[1]["uri"] = "cloudreve://trash/"
+    pins[1]["uri"] = "tgvault://trash/"
+    pins[3]["uri"] = "tgvault://my/Local"
     for _ in range(2):
         with closing(open_db(tmp_path)) as db:
             assert json.loads(meta(db, "pins")) == pins
+
+
+@pytest.mark.asyncio
+async def test_default_scheme(tmp_path):
+    await setup(tmp_path, "user@example.org", secrets.token_hex(18), "http://localhost")
+    with closing(open_db(tmp_path / "instance")) as db:
+        assert client_scheme("") == "tgvault"
+        assert uri_for(db, "0") == "tgvault://my/"
+        assert describe(db, "0")["path"] == "tgvault://my/"
+        assert listing(db, {})["parent"]["path"] == "tgvault://my/"
 
 
 @pytest.mark.parametrize("scheme", ["tgvault", "telegramdrive", "cloudreve"])
@@ -75,7 +85,7 @@ async def test_cached_explorer_tree_and_trash(tmp_path, scheme):
         assert files["parent"]["path"] == uri
         assert all(f["path"].startswith(uri) for f in files["files"])
         change(gw, "PUT file/pin", {"uri": uri + "Prueba"})
-        assert json.loads(meta(db, "pins"))[0]["uri"] == "cloudreve://my/Prueba"
+        assert json.loads(meta(db, "pins"))[0]["uri"] == "tgvault://my/Prueba"
         renamed = change(
             gw, "POST file/rename", {"uri": uri + "Prueba", "new_name": "Nueva"}
         )

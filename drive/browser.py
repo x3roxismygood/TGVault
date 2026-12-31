@@ -2,15 +2,36 @@
 
 from aiohttp import web
 
-# Installed through Cloudreve's siteScript placeholder. Workbox serves the
-# cached home page directly for navigations, so not every URL reaches Python.
-LINK_UPGRADE = """<script>
+# El módulo principal también se importa desde otros módulos. Todos deben
+# compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
+ASSET_PREFIX = "assets/tgvault-v1/"
+
+
+def read_asset(assets, name):
+    content = assets.read(name)
+    if name.endswith((".js", ".mjs")):
+        content = content.replace(b"cloudreve:", b"tgvault:")
+        content = content.replace(b'"assets/', b'"' + ASSET_PREFIX.encode())
+    return content
+
+
+# Cloudreve lee las carpetas ancladas antes de consultar la cuenta al servidor.
+LINK_UPGRADE = r"""<script>
 (() => {
+  const legacy = /^(cloudreve|telegramdrive):(?=\/\/(my|trash)([/?#]|$))/;
   const url = new URL(location.href);
   const path = url.searchParams.get("path");
-  if (!path || !/^(tgvault|telegramdrive):\\/\\/(my|trash)([/?#]|$)/.test(path)) return;
-  url.searchParams.set("path", "cloudreve:" + path.slice(path.indexOf(":") + 1));
-  history.replaceState(history.state, "", url);
+  if (path && legacy.test(path)) {
+    url.searchParams.set("path", path.replace(legacy, "tgvault:"));
+    history.replaceState(history.state, "", url);
+  }
+
+  const key = "cloudreve_session";
+  const state = JSON.parse(localStorage.getItem(key));
+  const pins = state?.sessions?.owner?.user?.pined?.filter(pin => legacy.test(pin.uri));
+  if (!pins?.length) return;
+  for (const pin of pins) pin.uri = pin.uri.replace(legacy, "tgvault:");
+  localStorage.setItem(key, JSON.stringify(state));
 })();
 </script>"""
 
