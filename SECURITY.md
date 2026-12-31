@@ -12,6 +12,33 @@ La rama `main` es la referencia de mantenimiento hasta la primera versión publi
 
 - Mantén `TD_HOME` y sus copias fuera del directorio público. En Windows comprueba las ACL de los archivos y carpetas existentes. En sistemas POSIX limita el acceso al usuario del servicio.
 - Solo configura `TD_TRUSTED_PROXIES` si controlas el proxy inmediato y este establece la dirección del cliente. El servidor utiliza la última IP de `X-Forwarded-For`.
-- En modo estándar el servidor descifra el contenido. Para lecturas parciales puede conservar un bloque verificado en memoria hasta 15 segundos. En modo privado ese bloque sigue cifrado con la clave del usuario.
+- En Estándar el servidor, la cola y Telegram reciben archivos legibles. En Heredado el servidor cifra los bloques. Para lecturas parciales puede conservar uno en memoria hasta 15 segundos. Los bloques de Aumentada y Máxima siguen cifrados en el servidor.
+- La protección del navegador requiere confiar en el código recibido y en el dispositivo. El servidor ve nombres, tamaños y carpetas. Verifica permisos, firmas y longitudes, pero solo el navegador puede validar las etiquetas de cifrado. Un cliente modificado que posea la clave puede enviar contenido arbitrario firmado.
+- Máxima sella la copia remota para la clave X-Wing. El servidor conserva el catálogo local legible. La copia no garantiza que Telegram entregue la versión más reciente. Conserva una copia independiente de `TD_HOME` y de las claves de recuperación. Los formatos nuevos no han pasado una auditoría independiente.
 - La clave privada y su frase se necesitan para recuperar los archivos privados. `privacy-reset` no permite descifrarlos.
 - Si se expone una sesión, revócala desde los dispositivos de Telegram. Detén el servicio, protege el directorio y revisa el acceso web con `web-setup`. Conserva `master.key` para acceder a los bloques existentes.
+
+## HTTPS y proxy
+
+TGVault escucha por HTTP detrás del proxy. Para acceso remoto, configura `TD_SITE` con el origen HTTPS exacto y restringe `TD_LISTEN` a la interfaz interna. No permitas acceso directo al puerto del servicio. Configura `TD_TRUSTED_PROXIES` con la IP del proxy inmediato. Este debe rechazar nombres ajenos, conservar `Host` y `Origin` y sobrescribir las cabeceras reenviadas. En HTTPS se envía HSTS durante un año. Solo las conexiones directas por bucle local están exentas de HTTPS para el cifrado del navegador.
+
+En un servidor [nginx](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve) con certificado válido y [OpenSSL 3.5 o superior](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/), estas directivas del bloque HTTPS exigen intercambio híbrido. Los clientes sin soporte no podrán conectarse.
+
+```nginx
+ssl_protocols TLSv1.3;
+ssl_ecdh_curve X25519MLKEM768;
+client_max_body_size 33m;
+
+location / {
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_pass http://127.0.0.1:5212;
+}
+```
+
+Comprueba la configuración con `nginx -t` y el grupo negociado con `openssl s_client -connect drive.ejemplo.org:443 -servername drive.ejemplo.org -tls1_3 -groups X25519MLKEM768`. TGVault comprueba el origen HTTPS, pero solo el proxy conoce el grupo TLS negociado.
+
+## Actualización
+
+Antes de actualizar, detén el servicio y conserva una copia protegida de todo `TD_HOME`. Para volver a una versión anterior, restaura esa copia completa. Una versión antigua no conoce los nuevos formatos. La copia de Telegram excluye sesiones, contraseñas, semillas TOTP y códigos de recuperación. Configura de nuevo el segundo factor en la instalación restaurada. Los códigos de recuperación de la cuenta no sustituyen las claves de archivo.
