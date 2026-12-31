@@ -29,10 +29,35 @@ def ssh_key(path):
     )
 
 
+def browser_port(unused_tcp_port_factory):
+    # Windows puede asignar puertos libres que Chrome bloquea antes de conectar.
+    blocked = {
+        1719,
+        1720,
+        1723,
+        2049,
+        3659,
+        4045,
+        4190,
+        5060,
+        5061,
+        6000,
+        6566,
+        *range(6665, 6670),
+        6697,
+        10080,
+    }
+    while True:
+        port = unused_tcp_port_factory()
+        if port >= 1024 and port not in blocked:
+            return port
+
+
 @pytest_asyncio.fixture
-async def site(tmp_path, monkeypatch, unused_tcp_port, language):
-    url = f"http://127.0.0.1:{unused_tcp_port}"
-    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
+async def site(tmp_path, monkeypatch, unused_tcp_port_factory, language):
+    port = browser_port(unused_tcp_port_factory)
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
     username, password = "user", secrets.token_hex(18)
     await setup(tmp_path, username, password, url)
     root = tmp_path / "instance"
@@ -409,7 +434,7 @@ async def test_protected_download(
             remote.save_index.assert_awaited_once()
         home = tmp_path / "new"
         home.mkdir()
-        port = unused_tcp_port_factory()
+        port = browser_port(unused_tcp_port_factory)
         monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
         url = f"http://127.0.0.1:{port}"
         await setup(home, username, password, url, restore=archive)
@@ -694,7 +719,7 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
             archive.write_bytes(remote.save_index.call_args.args[0])
         home = tmp_path / "restored"
         home.mkdir()
-        port = unused_tcp_port_factory()
+        port = browser_port(unused_tcp_port_factory)
         monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
         url = f"http://localhost:{port}"
         await setup(home, username, password, url, restore=archive)
