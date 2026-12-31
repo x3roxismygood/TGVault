@@ -65,7 +65,7 @@ class Preferences:
             or not grant
             or grant[1] <= time.time()
             or not self.db.execute(
-                "SELECT 1 FROM td_sessions WHERE access=? AND deadline>unixepoch()",
+                "SELECT 1 FROM td_sessions WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
                 (grant[0],),
             ).fetchone()
         ):

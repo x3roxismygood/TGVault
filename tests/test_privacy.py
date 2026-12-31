@@ -13,9 +13,9 @@ from drive.tgvault import running, setup
 
 
 @pytest.mark.asyncio
-async def test_private_upload_and_remote_read(tmp_path, monkeypatch):
-    site = "http://127.0.0.1:15218"
-    monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15218")
+async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
     email, password = "example@example.org", secrets.token_hex(18)
     await setup(tmp_path, email, password, site)
     root = tmp_path / "instance"
@@ -86,6 +86,11 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch):
                 assert res.status == 206
                 assert res.headers["X-TGV-Context"] == token
                 assert await res.read() == frame[:6]
+            with db:
+                db.execute("UPDATE td_sessions SET expires=0")
+            assert (await client.get(site + url, headers=sealed)).status == 404
+            with db:
+                db.execute("UPDATE td_sessions SET expires=unixepoch()+5000")
             assert (
                 await api("PUT", "file/content", params={"uri": uri}, data=b"edit")
             )["code"] == 400

@@ -5,8 +5,11 @@ import hashlib
 import os
 import re
 import shutil
+import tempfile
 import time
 import uuid
+from collections import Counter
+from contextlib import aclosing, contextmanager
 
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -46,7 +49,21 @@ def write_block(path, payload):
             os.close(fd)
 
 
+# El archivo temporal solo vive durante la lectura de un bloque ya verificado.
+# Su clave efímera nunca se escribe en disco ni se comparte entre bloques.
+WINDOW = 256 * 1024
+
+
+def stage_reader(file, cipher, plain, start, end):
+    for number, offset in enumerate(range(start, end, WINDOW)):
+        data = plain[offset : min(end, offset + WINDOW)]
+        file.write(cipher.encrypt(number.to_bytes(12, "big"), data, None))
+    file.seek(0)
+
+
 class Gateway:
+    max_readers = 32
+
     def __init__(self, root, db, remote):
         self.db = db
         self.remote = remote
@@ -54,6 +71,25 @@ class Gateway:
         self.spool.mkdir(exist_ok=True)
         self.cipher = AESGCM((root / "master.key").read_bytes())
         self.slots = asyncio.Semaphore(2)
+        self.readers = 0
+        self.receiving = Counter()
+        self.cached = None
+        self.expiry = None
+
+    @contextmanager
+    def receiving_block(self, uid):
+        self.receiving[uid] += 1
+        try:
+            yield
+        finally:
+            self.receiving[uid] -= 1
+            if not self.receiving[uid]:
+                del self.receiving[uid]
+
+    def clear_cache(self):
+        if self.expiry:
+            self.expiry.cancel()
+        self.cached = self.expiry = None
 
     def abort(self, key, uid):
         if self.db.execute(
@@ -62,6 +98,8 @@ class Gateway:
             self.db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
 
     def retire(self, key):
+        if self.cached and self.cached[0][0] == key:
+            self.clear_cache()
         self.db.execute(
             """INSERT OR IGNORE INTO td_retired
             SELECT message,document,unixepoch() FROM td_parts
@@ -136,34 +174,103 @@ class Gateway:
             raise ValueError("Bloque dañado")
         return plain
 
-    async def chunks(self, key, start, end):
-        pos = 0
-        parts = self.db.execute(
-            "SELECT * FROM td_parts WHERE key=? ORDER BY num", (key,)
-        ).fetchall()
-        for part in parts:
-            a, b = max(start - pos, 0), min(end - pos, part["size"])
-            pos += part["size"]
-            if a >= b:
-                continue
-            if part["legacy"]:
-                async for data in self.remote.legacy(part, a, b):
-                    yield data
+    async def load_part(self, part, partial):
+        key = part["key"]
+        if part["local"]:
+            try:
+                payload = await asyncio.to_thread(
+                    (self.spool / part["local"]).read_bytes
+                )
+            except FileNotFoundError:
+                part = self.db.execute(
+                    "SELECT * FROM td_parts WHERE key=? AND num=?", (key, part["num"])
+                ).fetchone()
+                if not part:
+                    raise FileNotFoundError("Bloque retirado") from None
             else:
-                payload = None
-                if part["local"]:
-                    try:
-                        payload = await asyncio.to_thread(
-                            (self.spool / part["local"]).read_bytes
-                        )
-                    except FileNotFoundError:
-                        part = self.db.execute(
-                            "SELECT * FROM td_parts WHERE key=? AND num=?",
-                            (key, part["num"]),
-                        ).fetchone()
-                if payload is None:
-                    payload = await self.remote.download(part)
-                yield self.decrypt(part, payload)[a:b]
+                return self.decrypt(part, payload)
+        identity = (key, part["num"], part["message"], part["document"], part["digest"])
+        if partial and self.cached and self.cached[0] == identity:
+            return self.cached[1]
+        if self.remote is None:
+            raise OSError("Telegram sin conexión")
+        plain = self.decrypt(part, await self.remote.download(part))
+        if (
+            partial
+            and self.db.execute(
+                "SELECT 1 FROM td_objects WHERE key=?", (key,)
+            ).fetchone()
+        ):
+            self.clear_cache()
+            self.cached = (identity, plain)
+            self.expiry = asyncio.get_running_loop().call_later(15, self.clear_cache)
+        return plain
+
+    async def windows(self, part, start, end):
+        partial = start > 0 or end < part["size"]
+        if end - start <= WINDOW:
+            async with self.slots:
+                data = (await self.load_part(part, partial))[start:end]
+            yield data
+            return
+        with tempfile.TemporaryFile(dir=self.spool) as file:
+            cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+            async with self.slots:
+                plain = await self.load_part(part, partial)
+                writer = asyncio.create_task(
+                    asyncio.to_thread(stage_reader, file, cipher, plain, start, end)
+                )
+                del plain
+                try:
+                    await asyncio.shield(writer)
+                except asyncio.CancelledError:
+                    # No cerrar el archivo ni liberar el turno mientras el hilo escribe.
+                    await writer
+                    raise
+            for number, offset in enumerate(range(start, end, WINDOW)):
+                count = min(WINDOW, end - offset)
+                yield cipher.decrypt(
+                    number.to_bytes(12, "big"),
+                    await asyncio.to_thread(file.read, count + 16),
+                    None,
+                )
+
+    async def chunks(self, key, start, end):
+        # La saturación se comunica sin esperar ni ocupar turnos de subida.
+        if self.readers >= self.max_readers:
+            raise web.HTTPServiceUnavailable(
+                text="Demasiadas descargas simultáneas", headers={"Retry-After": "2"}
+            )
+        self.readers += 1
+        try:
+            pos = 0
+            number = 0
+            while pos < end:
+                parts = self.db.execute(
+                    "SELECT * FROM td_parts WHERE key=? AND num>? ORDER BY num LIMIT 64",
+                    (key, number),
+                ).fetchall()
+                if not parts:
+                    break
+                for part in parts:
+                    number = part["num"]
+                    a, b = max(start - pos, 0), min(end - pos, part["size"])
+                    pos += part["size"]
+                    if a >= b:
+                        continue
+                    if part["legacy"]:
+                        if self.remote is None:
+                            raise OSError("Telegram sin conexión")
+                        source = self.remote.legacy(part, a, b)
+                    else:
+                        source = self.windows(part, a, b)
+                    async with aclosing(source) as stream:
+                        async for data in stream:
+                            yield data
+                    if pos >= end:
+                        return
+        finally:
+            self.readers -= 1
 
     async def read(self, req, key, extra_headers=None):
         obj = self.db.execute("SELECT * FROM td_objects WHERE key=?", (key,)).fetchone()
@@ -186,13 +293,20 @@ class Gateway:
             return res
         remaining = end - start
         try:
-            async for data in self.chunks(key, start, end):
-                if not res.prepared:
-                    await res.prepare(req)
-                await res.write(data)
-                remaining -= len(data)
+            async with aclosing(self.chunks(key, start, end)) as chunks:
+                while remaining:
+                    data = await anext(chunks, None)
+                    if not data:
+                        break
+                    async with asyncio.timeout(60):
+                        if not res.prepared:
+                            await res.prepare(req)
+                        await res.write(data)
+                    remaining -= len(data)
             if remaining:
                 raise OSError("Descarga truncada")
+        except web.HTTPServiceUnavailable:
+            raise
         except Exception as exc:
             if res.prepared:
                 if req.transport:
@@ -203,10 +317,12 @@ class Gateway:
 
     def clean(self):
         with self.db:
+            self.db.execute("DELETE FROM td_receipts WHERE expires<=unixepoch()")
             for u in self.db.execute(
                 "SELECT * FROM td_uploads WHERE touched < unixepoch()-86400"
             ).fetchall():
-                self.abort(u["key"], u["id"])
+                if u["id"] not in self.receiving:
+                    self.abort(u["key"], u["id"])
         keep = {
             r[0]
             for r in self.db.execute(

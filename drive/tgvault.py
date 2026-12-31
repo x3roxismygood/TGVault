@@ -1,6 +1,7 @@
 """Serve Cloudreve's original frontend and implement its API for TGVault."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ import uuid
 import zipfile
 from collections import deque
 from contextlib import asynccontextmanager, closing
+from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -164,7 +166,17 @@ class UI:
     def __init__(self, gw, assets):
         self.gw, self.db, self.assets = gw, gw.db, assets
         self.login_lock = asyncio.Lock()
-        self.failures = deque()
+        self.failures = {}
+        try:
+            self.proxies = {
+                ip_address(ip.strip())
+                for ip in os.getenv("TD_TRUSTED_PROXIES", "").split(",")
+                if ip.strip()
+            }
+        except ValueError:
+            raise ValueError(
+                "TD_TRUSTED_PROXIES requiere direcciones IP separadas por comas"
+            ) from None
         self.links = {}
         self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
@@ -179,6 +191,23 @@ class UI:
             "pwa_medium_icon": "/brand/192.png",
         }.items():
             self.index = self.index.replace(("{" + key + "}").encode(), value.encode())
+        # Cargar las hojas directamente evita los dos manejadores onload en línea.
+        self.index = self.index.replace(
+            b''' media="print" onload="this.media='all'"''', b""
+        )
+        hashes = [
+            "'sha256-"
+            + base64.b64encode(
+                hashlib.sha256(script.replace(b"\r\n", b"\n")).digest()
+            ).decode()
+            + "'"
+            for script in re.findall(rb"<script>(.*?)</script>", self.index, re.DOTALL)
+        ]
+        self.policy = (
+            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; "
+            "form-action 'self'; worker-src 'self' blob:; script-src 'self' "
+            + " ".join(hashes)
+        )
         # Workbox must cache the rendered page, not reuse the original ZIP's
         # revision across changes to siteScript. Keep every other entry intact.
         revision = hashlib.sha256(self.index).hexdigest().encode()
@@ -194,6 +223,13 @@ class UI:
         )
         if not meta(self.db, "password"):
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
+
+    async def security_headers(self, request, response):
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if response.content_type == "text/html":
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Content-Security-Policy", self.policy)
 
     def user(self):
         email = meta(self.db, "email")
@@ -214,15 +250,31 @@ class UI:
             "disable_view_sync": True,
         }
 
-    def session(self):
+    def session(self, previous=None):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         now = int(time.time())
         with self.db:
             self.db.execute("DELETE FROM td_sessions WHERE expires<=unixepoch()")
-            self.db.execute(
-                "INSERT INTO td_sessions VALUES(?,?,?,?)",
-                (sha(access.encode()), sha(refresh.encode()), now + 1800, now + 604800),
+            values = (
+                sha(access.encode()),
+                sha(refresh.encode()),
+                now + 1800,
+                now + 604800,
             )
+            if previous is None:
+                self.db.execute(
+                    "INSERT INTO td_sessions(access,refresh,deadline,expires) VALUES(?,?,?,?)",
+                    values,
+                )
+                self.db.execute(
+                    "INSERT INTO td_session_ids(access,sid) VALUES(?,?)",
+                    (values[0], uuid.uuid4().hex),
+                )
+            elif not self.db.execute(
+                "UPDATE td_sessions SET access=?,refresh=?,deadline=?,expires=? WHERE refresh=? AND expires>unixepoch()",
+                (*values, previous),
+            ).rowcount:
+                return None
         return {
             "access_token": access,
             "refresh_token": refresh,
@@ -230,13 +282,24 @@ class UI:
             "refresh_expires": timestamp(now + 604800),
         }
 
+    def login_ip(self, req):
+        peer = ip_address(req.remote or "0.0.0.0")
+        if peer in self.proxies:
+            try:
+                return ip_address(
+                    req.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+                )
+            except ValueError:
+                pass
+        return peer
+
     async def api(self, req):
         path = req.match_info["path"]
         op = f"{req.method} {path}"
         key = req.headers.get("Authorization", "")
         access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
         auth = self.db.execute(
-            "SELECT 1 FROM td_sessions WHERE access=? AND deadline>unixepoch()",
+            "SELECT sid FROM td_sessions JOIN td_session_ids USING(access) WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
             (access,),
         ).fetchone()
         try:
@@ -287,9 +350,16 @@ class UI:
                 if op == "POST session/token":
                     async with self.login_lock:
                         now = time.monotonic()
-                        while self.failures and self.failures[0] < now - 60:
-                            self.failures.popleft()
-                        if len(self.failures) >= 8:
+                        ip = self.login_ip(req)
+                        self.failures = {
+                            k: v
+                            for k, v in self.failures.items()
+                            if v and v[-1] > now - 60
+                        }
+                        failures = self.failures.setdefault(ip, deque())
+                        while failures and failures[0] <= now - 60:
+                            failures.popleft()
+                        if len(failures) >= 8:
                             return reply(
                                 None, 429, "Demasiados intentos. Espera un minuto"
                             )
@@ -299,11 +369,16 @@ class UI:
                         if not hmac.compare_digest(
                             candidate, meta(self.db, "password")
                         ) or data["email"].casefold() != meta(self.db, "email"):
-                            self.failures.append(now)
+                            failures.append(now)
                             return reply(None, 40069, "Correo o contraseña incorrectos")
-                        self.failures.clear()
+                        del self.failures[ip]
                         return reply({"user": self.user(), "token": self.session()})
                 refresh = sha(data["refresh_token"].encode())
+                if req.method == "POST":
+                    token = self.session(refresh)
+                    return (
+                        reply(token) if token else reply(None, 401, "Sesión caducada")
+                    )
                 with self.db:
                     valid = self.db.execute(
                         "DELETE FROM td_sessions WHERE refresh=? AND expires>unixepoch()",
@@ -311,10 +386,10 @@ class UI:
                     ).rowcount
                 if not valid:
                     return reply(None, 401, "Sesión caducada")
-                return reply(self.session() if req.method == "POST" else "")
+                return reply("")
             if not auth:
                 return reply(None, 401, "Inicia sesión")
-            result = reply(await self.files(req, op, access))
+            result = reply(await self.files(req, op, auth[0]))
             if op == "GET user/setting":
                 self.privacy.authorize(result, access, self.site.startswith("https://"))
             return result
@@ -333,7 +408,7 @@ class UI:
             )
             return reply(None, 400, message)
 
-    async def files(self, req, op, access):
+    async def files(self, req, op, sid):
         db = self.db
         if op == "GET user/me" or op == "GET user/info/owner":
             return self.user()
@@ -361,14 +436,15 @@ class UI:
             )
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
-            async with self.gw.slots:
-                return await upload(
-                    self.gw,
-                    uid,
-                    int(index),
-                    await req.read(),
-                    req.headers.get("X-TGV-Sealed") == "1",
-                )
+            with self.gw.receiving_block(uid):
+                async with self.gw.slots:
+                    return await upload(
+                        self.gw,
+                        uid,
+                        int(index),
+                        await req.read(),
+                        req.headers.get("X-TGV-Sealed") == "1",
+                    )
         if op == "PUT file/content":
             item = resolve(db, req.query["uri"])
             async with self.gw.slots:
@@ -413,7 +489,9 @@ class UI:
                 raise ValueError(
                     "Desbloquea la clave de cifrado en Ajustes → Preferencias"
                 )
-            return create_session(db, data, recipient)
+            return create_session(
+                db, data, recipient, client=sid, receiving=self.gw.receiving
+            )
         if op == "POST file/create":
             scheme = client_scheme(data["uri"])
             parent, name = resolve(db, data["uri"], parent=True)
@@ -422,7 +500,12 @@ class UI:
             if data["type"] == "folder":
                 with db:
                     return describe(db, create(db, parent, name)["Id"], scheme=scheme)
-            uid = create_session(db, {"uri": data["uri"], "size": 0})["session_id"]
+            uid = create_session(
+                db,
+                {"uri": data["uri"], "size": 0},
+                client=sid,
+                receiving=self.gw.receiving,
+            )["session_id"]
             await upload(self.gw, uid, 0, b"")
             return describe(db, resolve(db, data["uri"]), scheme=scheme)
         if op == "POST file/url":
@@ -440,14 +523,10 @@ class UI:
                     item,
                     row["source"],
                     bool(data.get("download")),
-                    access,
+                    sid,
                 )
                 # Private links must stay under this tab's service worker.
-                base = (
-                    "/private/"
-                    if protected(db, row["source"])
-                    else self.site + "/content/"
-                )
+                base = "/private/" if protected(db, row["source"]) else "/content/"
                 urls.append({"url": base + code})
             return {"urls": urls, "expires": timestamp(now + 900)}
         if op == "PATCH user/setting":
@@ -505,7 +584,7 @@ class UI:
         link = self.links.get(req.match_info["token"])
         if not link or link[0] <= time.time():
             raise web.HTTPGone()
-        _, item, key, download, access = link
+        _, item, key, download, sid = link
         row = self.db.execute(
             "SELECT Name FROM FSitems f JOIN td_map m ON m.item=f.Id WHERE m.item=? AND m.source=?",
             (item, key),
@@ -513,7 +592,8 @@ class UI:
         if (
             not row
             or not self.db.execute(
-                "SELECT 1 FROM td_sessions WHERE access=?", (access,)
+                "SELECT 1 FROM td_sessions JOIN td_session_ids USING(access) WHERE sid=? AND expires>unixepoch()",
+                (sid,),
             ).fetchone()
         ):
             raise web.HTTPNotFound()
@@ -534,19 +614,16 @@ class UI:
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
         }
-        async with self.gw.slots:
-            token = protected(self.db, key)
-            if token:
-                if req.headers.get("X-TGV-Sealed") != "1":
-                    raise web.HTTPForbidden(
-                        text="Abre TGVault y desbloquea tu clave en Preferencias."
-                    )
-                headers["X-TGV-Context"] = token
-                # Each browser range is a separate authenticated block request.
-                # Keep the link alive during long transfers, with an idle timeout.
-                if req.method == "GET":
-                    self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
-            return await self.gw.read(req, key, headers)
+        token = protected(self.db, key)
+        if token:
+            if req.headers.get("X-TGV-Sealed") != "1":
+                raise web.HTTPForbidden(
+                    text="Abre TGVault y desbloquea tu clave en Preferencias."
+                )
+            headers["X-TGV-Context"] = token
+        if req.method == "GET":
+            self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
+        return await self.gw.read(req, key, headers)
 
     async def static(self, req):
         name = req.match_info["name"]
@@ -599,7 +676,7 @@ class UI:
         elif name == "sw.js":
             content = self.worker
         else:
-            content = self.assets.read(name)
+            content = await asyncio.to_thread(self.assets.read, name)
         mime = (
             "text/javascript"
             if name.endswith((".js", ".mjs"))
@@ -617,13 +694,35 @@ class UI:
         )
 
 
+def listen_address():
+    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
+    try:
+        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+            raise ValueError
+        if host.startswith("[") and host.endswith("]"):
+            host = str(IPv6Address(host[1:-1]))
+        elif re.fullmatch(r"[0-9.]+", host):
+            host = str(ip_address(host))
+        elif not all(
+            re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError
+    except ValueError:
+        raise ValueError(
+            "TD_LISTEN debe indicar host y puerto de 1 a 65535, por ejemplo 127.0.0.1:5212 o [::1]:5212"
+        ) from None
+    return host, int(port)
+
+
 @asynccontextmanager
 async def running(root, db, remote):
     gw = Gateway(root, db, remote)
-    host, port = os.environ.get("TD_LISTEN", "127.0.0.1:5212").rsplit(":", 1)
+    host, port = listen_address()
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(client_max_size=BLOCK + OVERHEAD + 1)
+        app.on_response_prepare.append(ui.security_headers)
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
@@ -634,7 +733,8 @@ async def running(root, db, remote):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
-            await web.TCPSite(runner, host, int(port)).start()
+            await web.TCPSite(runner, host, port).start()
             yield ui.site, gw
         finally:
             await runner.cleanup()
+            gw.clear_cache()

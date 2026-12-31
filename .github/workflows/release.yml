@@ -1,0 +1,36 @@
+name: Publicar versión
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    uses: ./.github/workflows/test.yml
+  publicar:
+    needs: pruebas
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Preparar ZIP y comprobar su suma
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -s LICENSE || { echo "::error::Falta acordar e incluir la licencia de TGVault"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9A-Za-z._+-]+$ ]] || exit 1
+          git archive --format=zip --prefix="TGVault-$TAG/" --output="TGVault-$TAG.zip" HEAD
+          unzip -tq "TGVault-$TAG.zip"
+          sha256sum "TGVault-$TAG.zip" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publicar la etiqueta existente
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes "TGVault-$TAG.zip" SHA256SUMS

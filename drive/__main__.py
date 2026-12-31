@@ -13,9 +13,16 @@ import portalocker
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
-from .catalog import DB_NAME, meta, open_db, sync
-from .telegram import AUTH_ERRORS, WAITS, connect, worker
-from .tgvault import credentials, running, setup
+from .catalog import DB_NAME, meta, open_db, set_meta, sync
+from .telegram import (
+    AUTH_ERRORS,
+    WAITS,
+    LoginRequired,
+    TelegramInputError,
+    connect,
+    worker,
+)
+from .tgvault import credentials, listen_address, running, setup
 
 
 def status(root):
@@ -39,16 +46,58 @@ def status(root):
             print(f"Espera de Telegram · {wait} s")
 
 
-async def serve(root, db, remote):
+async def reconnect(root, gw, start):
+    delay = 2
+    action = "login" if start and not meta(gw.db, "owner") else "serve"
+    while True:
+        wait = int(meta(gw.db, "wait_until", 0)) - time.time()
+        if wait > 0:
+            print(f"Telegram en pausa durante {int(wait) + 1} segundos", flush=True)
+            await asyncio.sleep(wait)
+            continue
+        try:
+            async with connect(root, gw.db, action, False) as remote:
+                action = "serve"
+                gw.remote = remote
+                delay = 2
+                try:
+                    await worker(gw)
+                finally:
+                    gw.remote = None
+        except LoginRequired as exc:
+            if start and action == "serve":
+                action = "login"
+                continue
+            print(f"{exc}. Detén el servidor antes de vincular Telegram.", flush=True)
+            return
+        except TelegramInputError as exc:
+            print(f"Telegram sin vincular. {exc}.", flush=True)
+            return
+        except (ValueError, EOFError, *AUTH_ERRORS) as exc:
+            print(
+                f"Telegram sin vincular ({type(exc).__name__}). Detén el servidor y ejecuta login.",
+                flush=True,
+            )
+            return
+        except (OSError, errors.RPCError, *WAITS) as exc:
+            print(
+                f"Telegram no disponible ({type(exc).__name__}). Se reintentará la conexión.",
+                flush=True,
+            )
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, 60)
+
+
+async def serve(root, db, start):
     loop = asyncio.get_running_loop()
     if os.name != "nt":
         loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
-    async with running(root, db, remote) as (url, gw):
+    async with running(root, db, None) as (url, gw):
         print(
             f"TGVault activo en {url}. Usa status para comprobar los envíos",
             flush=True,
         )
-        task = asyncio.create_task(worker(gw))
+        task = asyncio.create_task(reconnect(root, gw, start))
         cleanup = 0
         try:
             while True:
@@ -71,10 +120,13 @@ async def serve(root, db, remote):
 
 async def existing_server(root):
     """Only recognize a local server that matches this installation."""
-    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
-    if host not in ("127.0.0.1", "localhost", "0.0.0.0") or not port.isdecimal():
+    host, port = listen_address()
+    if host in ("::1", "::"):
+        address = f"http://[::1]:{port}"
+    elif host in ("127.0.0.1", "localhost", "0.0.0.0"):
+        address = f"http://127.0.0.1:{port}"
+    else:
         return None
-    address = f"http://127.0.0.1:{port}"
     try:
         async with ClientSession(timeout=ClientTimeout(total=2)) as client:
             async with client.get(
@@ -117,6 +169,10 @@ async def main():
     sub.add_parser("status")
     sub.add_parser("serve")
     sub.add_parser("start", help="Vincular si hace falta y arrancar el servidor")
+    sub.add_parser(
+        "privacy-reset",
+        help="Desactiva el cifrado privado para nuevas subidas y cancela las privadas incompletas. Los archivos anteriores necesitan su clave original.",
+    ).add_argument("--confirm", action="store_true", required=True)
     sub.add_parser("purge").add_argument(
         "--confirm", action="store_true", required=True
     )
@@ -172,11 +228,24 @@ async def main():
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
                 raise ValueError("Instancia incompleta. Revisa la copia de seguridad")
-            action = "login" if args.action == "start" else args.action
-            async with connect(root, db, action, getattr(args, "qr", False)) as remote:
-                if args.action in ("serve", "start"):
-                    await serve(root, db, remote)
-                elif args.action == "purge":
+            if args.action == "privacy-reset":
+                print(
+                    "Los archivos privados anteriores siguen necesitando su clave original."
+                )
+                with db:
+                    db.execute("DELETE FROM td_staging WHERE upload LIKE 'v1.%'")
+                    db.execute("DELETE FROM td_uploads WHERE id LIKE 'v1.%'")
+                    set_meta(db, "recipient", "")
+                print(
+                    "Subidas privadas incompletas canceladas. Abre Preferencias en cada navegador antes de volver a subir archivos."
+                )
+                return
+            if args.action in ("serve", "start"):
+                return await serve(root, db, args.action == "start")
+            async with connect(
+                root, db, args.action, getattr(args, "qr", False)
+            ) as remote:
+                if args.action == "purge":
                     await remote.purge()
                 else:
                     print("Sesión vinculada" if remote else "Sesión cerrada")

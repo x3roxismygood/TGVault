@@ -28,9 +28,9 @@ class MemoryRemote:
 
 
 @pytest.mark.asyncio
-async def test_bundled_ui(tmp_path, monkeypatch):
-    site = "http://127.0.0.1:15215"
-    monkeypatch.setenv("TD_LISTEN", "127.0.0.1:15215")
+async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
     email, password = "integration@example.org", secrets.token_hex(16)
     source = os.environ.get("TEST_INDEX")
     await setup(tmp_path, email, password, site, Path(source) if source else None)
@@ -45,7 +45,15 @@ async def test_bundled_ui(tmp_path, monkeypatch):
         remote = MemoryRemote()
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
+                assert res.headers["X-Frame-Options"] == "DENY"
+                assert (
+                    "frame-ancestors 'none'" in res.headers["Content-Security-Policy"]
+                )
+                assert res.headers["Referrer-Policy"] == "no-referrer"
+                assert res.headers["X-Content-Type-Options"] == "nosniff"
+                assert "'sha256-" in res.headers["Content-Security-Policy"]
                 html = await res.text()
+                assert 'media="print" onload=' not in html
                 assert res.status == 200 and "<title>TGVault</title>" in html
                 assert "TGVault es un proyecto independiente" in html
                 assert 'customElements.define("tgvault-sidebar"' in html
@@ -80,6 +88,7 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                 assert "localStorage" not in recovery
             async with client.get(site + "/manifest.json") as res:
                 manifest = await res.json()
+                assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert manifest["short_name"] == manifest["name"] == "TGVault"
                 assert manifest["theme_color"] == "#171A1F"
                 assert "API de Telegram" in manifest["description"]
@@ -143,7 +152,8 @@ async def test_bundled_ui(tmp_path, monkeypatch):
                     "POST", "file/url", json={"uris": [uri], "download": True}
                 )
                 address = result["urls"][0]["url"]
-                assert address.startswith(site + "/")
+                assert address.startswith("/content/")
+                address = site + address
                 async with client.get(address) as res:
                     assert res.status == 200 and await res.read() == body
                 while await upload_one(gw):

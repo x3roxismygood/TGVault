@@ -8,6 +8,7 @@ services:
     volumes:
       - store:/state
     environment:
+      TD_TRUSTED_PROXIES: ${TD_TRUSTED_PROXIES:-}
       TD_SITE: ${TD_SITE:-http://127.0.0.1:5212}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5212/api/v4/site/ping',timeout=5)"]

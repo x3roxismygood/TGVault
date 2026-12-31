@@ -3,6 +3,7 @@
 import base64
 import json
 import mimetypes
+import sqlite3
 import time
 import uuid
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from .catalog import (
     set_meta,
     unique,
 )
+from .gateway import sha
 from .privacy import CONTEXT, OVERHEAD, context
 
 
@@ -100,18 +102,72 @@ def resolve(db, uri, *, parent=False, create_dirs=False):
     return item
 
 
-def uri_for(db, item, scheme="cloudreve"):
-    names = []
-    while item not in (ROOT, TRASH):
-        row = node(db, item)
-        names.append(quote(row["label"], safe=""))
+def uri_for(db, item, scheme="cloudreve", *, known=None, paths=None):
+    if paths is None:
+        paths = {ROOT: f"{scheme}://my/", TRASH: f"{scheme}://trash/"}
+    trail = []
+    while item not in paths:
+        row = known[item] if known is not None else node(db, item)
+        trail.append(row)
         item = row["ParentId"]
-    return (f"{scheme}://my/" if item == ROOT else f"{scheme}://trash/") + "/".join(
-        reversed(names)
-    )
+    path = paths[item]
+    for row in reversed(trail):
+        path = path.rstrip("/") + "/" + quote(row["label"], safe="")
+        paths[row["Id"]] = path
+    return path
 
 
-def describe(db, item, extended=False, *, scheme="cloudreve"):
+def live_folder(db, item, *, known=None):
+    seen = set()
+    while item != ROOT:
+        if item == TRASH or item in seen:
+            return False
+        seen.add(item)
+        if known is not None:
+            if item not in known or not known[item]["IsFolder"]:
+                return False
+            item = known[item]["ParentId"]
+            continue
+        row = db.execute(
+            "SELECT ParentId FROM FSitems JOIN td_map ON item=Id WHERE Id=? AND IsFolder=1",
+            (item,),
+        ).fetchone()
+        if not row:
+            return False
+        item = row[0]
+    return True
+
+
+def original_paths(db, rows, scheme):
+    parents = {r["old_parent"] for r in rows if r["old_name"]}
+    paths = {ROOT: f"{scheme}://my/"}
+    if parents - {ROOT}:
+        sql = (
+            """WITH RECURSIVE ancestors(id) AS (
+            SELECT parent FROM td_trash
+            UNION SELECT f.ParentId FROM FSitems f JOIN ancestors a ON f.Id=a.id
+            WHERE f.Id NOT IN ('0','trash')
+        ) """
+            + NODES
+            + "JOIN ancestors a ON f.Id=a.id"
+        )
+        known = {r["Id"]: r for r in db.execute(sql)}
+        for parent in parents:
+            if live_folder(db, parent, known=known):
+                uri_for(db, parent, scheme, known=known, paths=paths)
+    return paths
+
+
+def describe(
+    db,
+    item,
+    extended=False,
+    *,
+    scheme="cloudreve",
+    known=None,
+    paths=None,
+    originals=None,
+):
     if item == TRASH:
         return {
             "id": TRASH,
@@ -123,14 +179,15 @@ def describe(db, item, extended=False, *, scheme="cloudreve"):
             "created_at": timestamp(0),
             "updated_at": timestamp(0),
         }
-    row = node(db, item)
-    uri = uri_for(db, item, scheme)
+    row = known[item] if known is not None else node(db, item)
+    uri = uri_for(db, item, scheme, known=known, paths=paths)
     attrs = json.loads(row["attrs"] or "{}")
     if row["old_name"]:
-        try:
-            base = uri_for(db, row["old_parent"], scheme)
-        except ValueError:
-            base = f"{scheme}://my/"
+        parent = row["old_parent"]
+        if originals is not None:
+            base = originals.get(parent, originals[ROOT])
+        else:
+            base = uri_for(db, parent if live_folder(db, parent) else ROOT, scheme)
         attrs["sys:restore_uri"] = (
             base.rstrip("/") + "/" + quote(row["old_name"], safe="")
         )
@@ -168,14 +225,14 @@ def describe(db, item, extended=False, *, scheme="cloudreve"):
     return result
 
 
+TREE = """WITH RECURSIVE tree(id) AS (
+    SELECT Id FROM FSitems WHERE ParentId=?
+    UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
+    ) """
+
+
 def descendants(db, item):
-    return db.execute(
-        """WITH RECURSIVE tree(id) AS (
-        SELECT Id FROM FSitems WHERE ParentId=?
-        UNION SELECT f.Id FROM FSitems f JOIN tree ON f.ParentId=tree.id
-        ) SELECT id FROM tree""",
-        (item,),
-    ).fetchall()
+    return db.execute(TREE + "SELECT id FROM tree", (item,)).fetchall()
 
 
 def matches(row, query):
@@ -216,11 +273,13 @@ def listing(db, params):
     uri = params.get("uri", "cloudreve://my/")
     folder = resolve(db, uri)
     query = parse_qs(urlsplit(uri).query, keep_blank_values=True)
-    if query:
-        rows = [node(db, i) for (i,) in descendants(db, folder)]
-        rows = [r for r in rows if matches(r, query)]
-    else:
-        rows = db.execute(NODES + "WHERE f.ParentId=?", (folder,)).fetchall()
+    sql = (
+        TREE + NODES + "JOIN tree ON tree.id=f.Id"
+        if query
+        else NODES + "WHERE f.ParentId=?"
+    )
+    known = {r["Id"]: r for r in db.execute(sql, (folder,))}
+    rows = [r for r in known.values() if not query or matches(r, query)]
     order = {
         "name": "label",
         "size": "Size",
@@ -237,10 +296,20 @@ def listing(db, params):
     limit = min(1000, max(1, int(params.get("page_size") or 100)))
     scheme = client_scheme(uri)
     parent = describe(db, folder, scheme=scheme)
+    paths = {folder: parent["path"]}
+    visible = rows[page * limit : (page + 1) * limit]
+    originals = original_paths(db, visible, scheme)
     return {
         "files": [
-            describe(db, r["Id"], scheme=scheme)
-            for r in rows[page * limit : (page + 1) * limit]
+            describe(
+                db,
+                r["Id"],
+                scheme=scheme,
+                known=known,
+                paths=paths,
+                originals=originals,
+            )
+            for r in visible
         ],
         "parent": parent,
         "storage_policy": POLICY,
@@ -254,7 +323,10 @@ def listing(db, params):
     }
 
 
-def create_session(db, body, recipient=""):
+UPLOAD_IDLE = 300
+
+
+def create_session(db, body, recipient="", *, client=None, receiving=()):
     size = int(body["size"])
     if not 0 <= size <= POLICY["max_size"]:
         raise ValueError("Tamaño fuera de límites")
@@ -262,12 +334,46 @@ def create_session(db, body, recipient=""):
         parent, name = resolve(db, body["uri"], parent=True, create_dirs=True)
         if child(db, parent, name):
             raise ValueError("Ya existe ese archivo")
-        uid = context(size, recipient) if recipient else str(uuid.uuid4())
-        db.execute(
-            "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
-            (uid, "data/" + uuid.uuid4().hex),
-        )
-        db.execute("INSERT INTO td_pending VALUES(?,?,?,?)", (uid, parent, name, size))
+        previous = db.execute(
+            """SELECT p.upload,p.size,c.client,u.touched
+            FROM td_pending p JOIN td_uploads u ON u.id=p.upload
+            LEFT JOIN td_upload_clients c ON c.upload=p.upload
+            WHERE p.parent=? AND p.name=?""",
+            (parent, name),
+        ).fetchone()
+        resume = False
+        if previous:
+            uid = previous["upload"]
+            private = CONTEXT.fullmatch(uid)
+            resume = (
+                client
+                and previous["client"] == client
+                and body.get("session_id") == uid
+                and previous["size"] == size
+                and (private[2] if private else "") == recipient
+            )
+            if resume:
+                db.execute(
+                    "UPDATE td_uploads SET touched=unixepoch() WHERE id=?", (uid,)
+                )
+            elif uid in receiving or time.time() - previous["touched"] < UPLOAD_IDLE:
+                raise ValueError(
+                    "Ya hay una subida activa con ese nombre. Reanúdala o espera cinco minutos de inactividad."
+                )
+            else:
+                db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
+                db.execute("DELETE FROM td_uploads WHERE id=?", (uid,))
+        if not resume:
+            uid = context(size, recipient) if recipient else str(uuid.uuid4())
+            db.execute(
+                "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
+                (uid, "data/" + uuid.uuid4().hex),
+            )
+            db.execute(
+                "INSERT INTO td_pending VALUES(?,?,?,?)", (uid, parent, name, size)
+            )
+            if client:
+                db.execute("INSERT INTO td_upload_clients VALUES(?,?)", (uid, client))
     return {
         "uri": body["uri"],
         "session_id": uid,
@@ -284,10 +390,25 @@ async def upload(gw, uid, index, body, sealed=False):
         "SELECT * FROM td_uploads u JOIN td_pending p ON p.upload=u.id WHERE u.id=?",
         (uid,),
     ).fetchone()
+    private = CONTEXT.fullmatch(uid)
     if not row:
+        receipt = db.execute(
+            """SELECT p.size,p.digest FROM td_receipts r JOIN td_parts p
+            ON p.key=r.key AND p.num=r.num
+            WHERE r.upload=? AND r.num=? AND r.expires>unixepoch()""",
+            (uid, index + 1),
+        ).fetchone()
+        # El navegador genera una trama distinta en cada reintento privado.
+        # Solo se confirma la operación previa, sin volver a escribir el bloque.
+        if (
+            receipt
+            and sealed == bool(private)
+            and receipt["size"] == len(body)
+            and (private or sha(body) == receipt["digest"])
+        ):
+            return
         raise ValueError("Sesión de subida caducada")
     size = row["size"]
-    private = CONTEXT.fullmatch(uid)
     if bool(private) != sealed or (private and private[2] != meta(db, "recipient", "")):
         raise ValueError("Comprueba la clave de cifrado en Preferencias")
     overhead = OVERHEAD if private else 0
@@ -304,13 +425,24 @@ async def upload(gw, uid, index, body, sealed=False):
         ]
         == count
     ):
-        with db:
-            gw.complete(row["key"], uid, size + count * overhead)
-            if private:
+        try:
+            with db:
+                if not live_folder(db, row["parent"]):
+                    raise ValueError("La carpeta de destino ya no está disponible")
+                gw.complete(row["key"], uid, size + count * overhead)
+                if private:
+                    db.execute(
+                        "INSERT INTO td_private VALUES(?,?,?)", (row["key"], uid, size)
+                    )
+                create(db, row["parent"], row["name"], row["key"], size)
                 db.execute(
-                    "INSERT INTO td_private VALUES(?,?,?)", (row["key"], uid, size)
+                    "INSERT INTO td_receipts VALUES(?,?,?,unixepoch()+86400)",
+                    (uid, row["key"], index + 1),
                 )
-            create(db, row["parent"], row["name"], row["key"], size)
+        except (ValueError, sqlite3.IntegrityError):
+            with db:
+                gw.abort(row["key"], uid)
+            raise
 
 
 def erase(gw, item):
@@ -332,7 +464,11 @@ def erase(gw, item):
 
 def duplicate(db, row, target):
     created = create(
-        db, target, unique(db, target, row["label"]), row["source"], row["Size"] or 0
+        db,
+        target,
+        unique(db, target, row["label"], folder=row["IsFolder"]),
+        row["source"],
+        row["Size"] or 0,
     )
     if row["IsFolder"]:
         for r in db.execute(NODES + "WHERE f.ParentId=?", (row["Id"],)).fetchall():
@@ -349,8 +485,13 @@ def change(gw, op, body):
             scheme=client_scheme(body["uri"]),
         )
     if op == "DELETE file/trash":
-        for (item,) in db.execute("SELECT item FROM td_trash").fetchall():
+        # El árbol real decide qué se elimina. Cada raíz incluye a sus descendientes.
+        roots = db.execute(
+            "SELECT Id FROM FSitems WHERE ParentId=?", (TRASH,)
+        ).fetchall()
+        for (item,) in roots:
             erase(gw, item)
+        db.execute("DELETE FROM td_trash")
         return
     if op == "DELETE file/upload":
         result = db.execute(
@@ -372,25 +513,35 @@ def change(gw, op, body):
             raise ValueError("Carpeta protegida")
         row = node(db, item)
         if op == "DELETE file":
-            if body.get("skip_soft_delete") or row["removed"]:
+            if body.get("skip_soft_delete") or parts(uri)[0] == TRASH:
                 erase(gw, item)
             else:
                 db.execute(
-                    "INSERT INTO td_trash VALUES(?,?,?,unixepoch())",
+                    "INSERT OR REPLACE INTO td_trash VALUES(?,?,?,unixepoch())",
                     (item, row["ParentId"], row["label"]),
                 )
-                move(db, row, TRASH, unique(db, TRASH, row["label"]))
+                move(
+                    db,
+                    row,
+                    TRASH,
+                    unique(db, TRASH, row["label"], folder=row["IsFolder"]),
+                )
         elif op == "POST file/restore":
             target = row["old_parent"]
-            if not row["removed"]:
+            if parts(uri)[0] != TRASH or not row["removed"]:
                 raise ValueError("No está en la papelera")
-            if not db.execute(
-                "SELECT 1 FROM td_map WHERE item=?", (target,)
-            ).fetchone():
+            if not live_folder(db, target):
                 target = ROOT
-            move(db, row, target, unique(db, target, row["old_name"]))
+            move(
+                db,
+                row,
+                target,
+                unique(db, target, row["old_name"], folder=row["IsFolder"]),
+            )
             db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "POST file/move":
+            if parts(body["dst"])[0] == TRASH:
+                raise ValueError("Usa Eliminar para enviar a la papelera")
             target = resolve(db, body["dst"])
             if target == item or any(i == target for (i,) in descendants(db, item)):
                 raise ValueError("No puedes mover una carpeta dentro de sí misma")
@@ -398,6 +549,7 @@ def change(gw, op, body):
                 duplicate(db, row, target)
             else:
                 move(db, row, target, row["label"])
+                db.execute("DELETE FROM td_trash WHERE item=?", (item,))
         elif op == "PATCH file/metadata":
             attrs = json.loads(row["attrs"] or "{}")
             for patch in body["patches"]:

@@ -1,5 +1,6 @@
 .work/
 node_modules/
+# Solo se distribuyen los recursos de marca utilizados por la aplicación.
 /Design/*
 !/Design/favicon.ico
 !/Design/favicon.svg
@@ -8,8 +9,6 @@ node_modules/
 !/Design/icono-app-512.png
 !/Design/horizontal-transparente-para-fondo-claro.svg
 !/Design/horizontal-transparente-para-fondo-oscuro.svg
-/*.md
-!/README.md
 *.pem
 *.openssh
 *.tgvkey
@@ -25,13 +24,12 @@ __pycache__/
 data/
 state/
 *.log
-*.ini
+/*.ini
+*.local.ini
 *.exe
-*.zip
-*.tar.gz
+/*.zip
+/*.tar.gz
 !pytest.ini
 *.key
 telegram.json
 .ruff_cache/
-!vendor/cloudreve-ui/web.zip
-!vendor/cloudreve-ui/source.tar.gz

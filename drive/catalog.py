@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 DB_NAME = "T-Drive_FileSystem.db"
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS FSitems (
  Note varchar, SizeNormal varchar, DateNormal varchar, ExtentionNormal varchar);
 CREATE TABLE IF NOT EXISTS td_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS td_sessions (access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER);
+CREATE TABLE IF NOT EXISTS td_session_ids (
+ access TEXT PRIMARY KEY REFERENCES td_sessions(access) ON UPDATE CASCADE ON DELETE CASCADE,
+ sid TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS td_map (
  file_id INTEGER PRIMARY KEY, item TEXT NOT NULL UNIQUE, source TEXT,
  original_name TEXT, display_name TEXT);
@@ -31,6 +35,9 @@ CREATE INDEX IF NOT EXISTS td_parent ON FSitems(ParentId);
 CREATE INDEX IF NOT EXISTS td_source ON td_map(source);
 CREATE TABLE IF NOT EXISTS td_objects (
  key TEXT PRIMARY KEY, size INTEGER NOT NULL, etag TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS td_receipts (
+ upload TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES td_objects(key) ON DELETE CASCADE,
+ num INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS td_private (
  key TEXT PRIMARY KEY REFERENCES td_objects(key) ON DELETE CASCADE,
  context TEXT NOT NULL, size INTEGER NOT NULL);
@@ -41,6 +48,9 @@ CREATE TABLE IF NOT EXISTS td_parts (
  PRIMARY KEY(key,num));
 CREATE TABLE IF NOT EXISTS td_uploads (
  id TEXT PRIMARY KEY, key TEXT NOT NULL, touched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS td_upload_clients (
+ upload TEXT PRIMARY KEY REFERENCES td_uploads(id) ON DELETE CASCADE,
+ client TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS td_staging (
  upload TEXT NOT NULL, num INTEGER NOT NULL, size INTEGER NOT NULL,
  digest TEXT NOT NULL, local TEXT NOT NULL, etag TEXT NOT NULL,
@@ -56,8 +66,26 @@ def open_db(root):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.executescript(SCHEMA)
+    migrate_sessions(db)
     migrate_pins(db)
     return db
+
+
+def migrate_sessions(db):
+    # La versión anterior inserta cuatro valores sin nombrar las columnas.
+    # La FK mantiene el identificador estable al rotar el token de acceso.
+    with db:
+        db.execute(
+            "DELETE FROM td_session_ids WHERE access NOT IN (SELECT access FROM td_sessions)"
+        )
+        if "sid" in {r[1] for r in db.execute("PRAGMA table_info(td_sessions)")}:
+            db.execute("""INSERT INTO td_session_ids(access,sid)
+                SELECT access,sid FROM td_sessions WHERE sid IS NOT NULL""")
+            db.execute("DROP INDEX IF EXISTS td_sid")
+            db.execute("ALTER TABLE td_sessions DROP COLUMN sid")
+        db.execute("""INSERT INTO td_session_ids(access,sid)
+            SELECT access,hex(randomblob(16)) FROM td_sessions
+            WHERE access NOT IN (SELECT access FROM td_session_ids)""")
 
 
 def canonical_uri(uri):
@@ -94,11 +122,13 @@ def copy_index(source: Path, root: Path):
     target = root / DB_NAME
     if target.exists():
         raise ValueError("Ya existe el índice de destino")
-    with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as src:
+    with closing(
+        sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+    ) as src:
         if src.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError("El índice de origen está dañado")
         if src.execute(
-            "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td_%'"
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' OR name LIKE 'td!_%' ESCAPE '!'"
         ).fetchone()[0]:
             raise ValueError(
                 "Para restaurar TGVault se necesita el directorio completo"
@@ -106,12 +136,8 @@ def copy_index(source: Path, root: Path):
         src.execute(
             "SELECT Id, ParentId, Name, MessageId, IsFolder FROM FSitems LIMIT 0"
         )
-        out = sqlite3.connect(target)
-        try:
+        with closing(sqlite3.connect(target)) as out:
             src.backup(out)
-        finally:
-            out.close()
-    src.close()
 
 
 ROOT = "0"
@@ -137,12 +163,20 @@ def child(db, parent, label):
     ).fetchone()
 
 
-def unique(db, parent, base):
-    name = base
-    i = 1
+def numbered(base, folder, index):
+    suffix = "" if folder else Path(base).suffix
+    stem = base.removesuffix(suffix)
+    number = "" if index == 1 else f" ({index})"
+    suffix = suffix[: 254 - len(number)]
+    return stem[: 255 - len(number) - len(suffix)] + number + suffix
+
+
+def unique(db, parent, base, *, folder=False):
+    index = 1
+    name = numbered(base, folder, index)
     while child(db, parent, name):
-        i += 1
-        name = f"{Path(base).stem} ({i}){Path(base).suffix}"
+        index += 1
+        name = numbered(base, folder, index)
     return name
 
 
@@ -161,6 +195,8 @@ def mapped(db):
         )
     db.execute("INSERT INTO td_map(item,display_name) VALUES('0','')")
     folders = {ROOT}
+    labels = set()
+    counters = {}
     pending = list(
         db.execute("SELECT * FROM FSitems WHERE Id NOT IN ('-1','0') ORDER BY Id")
     )
@@ -176,7 +212,14 @@ def mapped(db):
                 re.sub(r"[/\\\x00-\x1f]", "_", row["Name"] or "").strip(" .")
                 or "Sin nombre"
             )
-            label = unique(db, parent, base)
+            identity = (parent, base, row["IsFolder"])
+            index = counters.get(identity, 1)
+            label = numbered(base, row["IsFolder"], index)
+            while (parent, label) in labels:
+                index += 1
+                label = numbered(base, row["IsFolder"], index)
+            counters[identity] = index + 1
+            labels.add((parent, label))
             if parent != row["ParentId"]:
                 db.execute("UPDATE FSitems SET ParentId=? WHERE Id=?", (parent, item))
             key = None
