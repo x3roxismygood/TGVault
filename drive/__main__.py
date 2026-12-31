@@ -14,7 +14,14 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
 from .catalog import DB_NAME, meta, open_db, set_meta, sync
-from .telegram import AUTH_ERRORS, WAITS, LoginRequired, connect, worker
+from .telegram import (
+    AUTH_ERRORS,
+    WAITS,
+    LoginRequired,
+    TelegramInputError,
+    connect,
+    worker,
+)
 from .tgvault import credentials, listen_address, running, setup
 
 
@@ -62,6 +69,9 @@ async def reconnect(root, gw, start):
                 action = "login"
                 continue
             print(f"{exc}. Detén el servidor antes de vincular Telegram.", flush=True)
+            return
+        except TelegramInputError as exc:
+            print(f"Telegram sin vincular. {exc}.", flush=True)
             return
         except (ValueError, EOFError, *AUTH_ERRORS) as exc:
             print(

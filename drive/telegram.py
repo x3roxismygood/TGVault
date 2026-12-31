@@ -15,7 +15,11 @@ WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWai
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
 
 
-class LoginRequired(ValueError):
+class TelegramInputError(ValueError):
+    """Mensaje de TGVault apto para la consola, sin datos de la cuenta."""
+
+
+class LoginRequired(TelegramInputError):
     """Falta la sesión de Telegram o la vinculación local."""
 
 
@@ -37,7 +41,7 @@ async def authenticate(client, qr=False):
                     return
                 except TimeoutError:
                     print("QR caducado")
-            raise ValueError("Vuelve a iniciar la vinculación")
+            raise TelegramInputError("Vuelve a iniciar la vinculación")
         phone = (await prompt("Teléfono con prefijo internacional > ")).strip()
         sent = await client.send_code_request(phone)
         for _ in range(3):
@@ -51,8 +55,10 @@ async def authenticate(client, qr=False):
             except errors.PhoneCodeInvalidError:
                 print("Código incorrecto")
             except errors.PhoneCodeExpiredError:
-                raise ValueError("Código caducado. Ejecuta login de nuevo") from None
-        raise ValueError("Demasiados intentos")
+                raise TelegramInputError(
+                    "Código caducado. Ejecuta login de nuevo"
+                ) from None
+        raise TelegramInputError("Demasiados intentos")
     except errors.SessionPasswordNeededError:
         for _ in range(3):
             try:
@@ -64,13 +70,13 @@ async def authenticate(client, qr=False):
                 return
             except errors.PasswordHashInvalidError:
                 print("Contraseña incorrecta")
-        raise ValueError("Demasiados intentos de segundo factor")
+        raise TelegramInputError("Demasiados intentos de segundo factor")
 
 
 def bind(db, account):
     owner = meta(db, "owner")
     if owner and owner != str(account):
-        raise ValueError(
+        raise TelegramInputError(
             "La cuenta no coincide con la vinculada a esta instalación. Ejecuta logout"
         )
     if not owner:
@@ -95,14 +101,19 @@ async def connect(root, db, action, qr=False):
     if not config.exists():
         if action != "login":
             raise LoginRequired("Primero ejecuta login")
-        api_id = int((await prompt("Telegram API ID > ")).strip())
+        try:
+            api_id = int((await prompt("Telegram API ID > ")).strip())
+        except ValueError:
+            raise TelegramInputError(
+                "El API ID debe ser un número entero positivo"
+            ) from None
         api_hash = (await prompt("Telegram API hash > ", secret=True)).strip()
         if (
             api_id <= 0
             or len(api_hash) != 32
             or not all(c in "0123456789abcdefABCDEF" for c in api_hash)
         ):
-            raise ValueError("API ID o hash incorrecto")
+            raise TelegramInputError("API ID o hash incorrecto")
         config.write_text(json.dumps({"api_id": api_id, "api_hash": api_hash}))
     credentials = json.loads(config.read_text())
     client = TelegramClient(
@@ -118,7 +129,7 @@ async def connect(root, db, action, qr=False):
         wait = int(meta(db, "wait_until", 0)) - time.time()
         if wait > 0:
             if action != "serve":
-                raise ValueError(
+                raise TelegramInputError(
                     "Hay una pausa activa. Consulta status antes de reconectar"
                 )
             print(
@@ -128,7 +139,7 @@ async def connect(root, db, action, qr=False):
         await client.connect()
         if action == "logout":
             if not await client.log_out():
-                raise ValueError(
+                raise TelegramInputError(
                     "No se pudo cerrar la sesión. Revisa Dispositivos en Telegram"
                 )
             yield None
@@ -150,7 +161,7 @@ async def connect(root, db, action, qr=False):
                     await prompt(f"¿Vincular la cuenta terminada en {suffix}? [s/N] ")
                 ).strip().lower() != "s":
                     await client.log_out()
-                    raise ValueError("Vinculación cancelada")
+                    raise TelegramInputError("Vinculación cancelada")
         bind(db, me.id)
         yield Telegram(client, me.id, db)
     except WAITS as exc:
@@ -158,7 +169,7 @@ async def connect(root, db, action, qr=False):
         raise
     except errors.ApiIdInvalidError:
         config.unlink(missing_ok=True)
-        raise ValueError(
+        raise TelegramInputError(
             "Credenciales API rechazadas. Ejecuta login para corregirlas"
         ) from None
     finally:

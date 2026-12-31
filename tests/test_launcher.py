@@ -368,3 +368,44 @@ assert echo()==original_echo
         if os.name != "nt":
             os.close(slave)
             os.close(master)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", [True, False])
+async def test_reconnect_only_prints_safe_errors(
+    installation, monkeypatch, capsys, mismatch
+):
+    from types import SimpleNamespace
+
+    from drive.telegram import bind
+
+    @asynccontextmanager
+    async def broken(root, db, mode, qr):
+        if mismatch:
+            bind(db, 111)
+            bind(db, 222)
+        raise ValueError("dato privado de prueba")
+        yield
+
+    monkeypatch.setattr(cli, "connect", broken)
+    with closing(open_db(installation)) as db:
+        await cli.reconnect(installation, SimpleNamespace(db=db), False)
+    message = capsys.readouterr().out
+    assert (
+        "dato privado" not in message and "111" not in message and "222" not in message
+    )
+    if mismatch:
+        assert "La cuenta no coincide" in message and "logout" in message
+
+
+@pytest.mark.asyncio
+async def test_invalid_api_id_does_not_echo_input(installation, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from drive import telegram
+
+    monkeypatch.setattr(telegram, "prompt", AsyncMock(return_value="entrada-privada"))
+    with closing(open_db(installation)) as db:
+        await cli.reconnect(installation, SimpleNamespace(db=db), True)
+    result = capsys.readouterr().out
+    assert "API ID" in result and "entrada-privada" not in result
