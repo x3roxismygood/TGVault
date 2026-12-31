@@ -1,5 +1,4 @@
 import asyncio
-import getpass
 import io
 import json
 import sys
@@ -10,6 +9,7 @@ import qrcode
 from telethon import TelegramClient, errors
 
 from .catalog import meta, set_meta
+from .console import prompt
 
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
@@ -38,19 +38,13 @@ async def authenticate(client, qr=False):
                 except TimeoutError:
                     print("QR caducado")
             raise ValueError("Vuelve a iniciar la vinculación")
-        phone = (
-            await asyncio.to_thread(input, "Teléfono con prefijo internacional > ")
-        ).strip()
+        phone = (await prompt("Teléfono con prefijo internacional > ")).strip()
         sent = await client.send_code_request(phone)
         for _ in range(3):
             try:
                 await client.sign_in(
                     phone=phone,
-                    code=(
-                        await asyncio.to_thread(
-                            getpass.getpass, "Código de Telegram > "
-                        )
-                    ).strip(),
+                    code=(await prompt("Código de Telegram > ", secret=True)).strip(),
                     phone_code_hash=sent.phone_code_hash,
                 )
                 return
@@ -64,9 +58,7 @@ async def authenticate(client, qr=False):
             try:
                 await client.sign_in(
                     password=(
-                        await asyncio.to_thread(
-                            getpass.getpass, "Contraseña 2FA de Telegram > "
-                        )
+                        await prompt("Contraseña 2FA de Telegram > ", secret=True)
                     )
                 )
                 return
@@ -103,10 +95,8 @@ async def connect(root, db, action, qr=False):
     if not config.exists():
         if action != "login":
             raise LoginRequired("Primero ejecuta login")
-        api_id = int((await asyncio.to_thread(input, "Telegram API ID > ")).strip())
-        api_hash = (
-            await asyncio.to_thread(getpass.getpass, "Telegram API hash > ")
-        ).strip()
+        api_id = int((await prompt("Telegram API ID > ")).strip())
+        api_hash = (await prompt("Telegram API hash > ", secret=True)).strip()
         if (
             api_id <= 0
             or len(api_hash) != 32
@@ -157,9 +147,7 @@ async def connect(root, db, action, qr=False):
                 )
                 suffix = (me.phone or "")[-4:]
                 if (
-                    await asyncio.to_thread(
-                        input, f"¿Vincular la cuenta terminada en {suffix}? [s/N] "
-                    )
+                    await prompt(f"¿Vincular la cuenta terminada en {suffix}? [s/N] ")
                 ).strip().lower() != "s":
                     await client.log_out()
                     raise ValueError("Vinculación cancelada")

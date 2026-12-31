@@ -143,8 +143,7 @@ async def test_2fa_and_account_lock(db, monkeypatch):
         errors.PasswordHashInvalidError(None),
         None,
     ]
-    monkeypatch.setattr("builtins.input", lambda _: "123")
-    monkeypatch.setattr("getpass.getpass", lambda _: "test")
+    monkeypatch.setattr("drive.telegram.prompt",AsyncMock(return_value="123"))
     await authenticate(client)
     assert client.sign_in.await_count == 4
     bind(db, 111)

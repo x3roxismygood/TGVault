@@ -277,3 +277,94 @@ async def test_start_reconnects_and_prompts_after_logout(installation, monkeypat
         authenticate.assert_awaited_once()
         assert client.connect.await_count == 3
         assert gw.remote is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret", [False, True])
+async def test_interrupt_during_start(installation, secret):
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    options = {}
+    if os.name == "nt":
+        # El hijo tiene una consola exclusiva. El evento no alcanza a pytest ni al usuario.
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        options.update(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
+        script = """
+import sys,ctypes,threading,os,runpy
+from pathlib import Path
+from drive import telegram
+kernel=ctypes.windll.kernel32
+assert kernel.GetConsoleWindow()
+def echo():
+    mode=ctypes.c_ulong()
+    assert kernel.GetConsoleMode(kernel.GetStdHandle(-10),ctypes.byref(mode))
+    return mode.value & 4
+original_echo=echo()
+read=telegram.prompt
+async def prompt(label,*,secret=False):
+    if os.environ["WAIT_FOR"] not in label:
+        return "123"
+    Path(os.environ["MARKER"]).touch()
+    threading.Timer(.15,lambda: kernel.GenerateConsoleCtrlEvent(0,0)).start()
+    return await read(label,secret=secret)
+telegram.prompt=prompt
+sys.argv=["drive","start"]
+runpy.run_module("drive",run_name="__main__")
+assert echo()==original_echo
+"""
+        marker = installation / "waiting"
+        env.update(
+            MARKER=str(marker),
+            WAIT_FOR="Telegram API hash" if secret else "Telegram API ID",
+        )
+        command = [sys.executable, "-c", script]
+    else:
+        import pty
+        import termios
+
+        master, slave = pty.openpty()
+        options.update(stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        command = [sys.executable, "-m", "drive", "start"]
+    proc = await asyncio.to_thread(subprocess.Popen, command, env=env, **options)
+    try:
+        async with asyncio.timeout(8):
+            if os.name == "nt":
+                while not marker.exists():
+                    assert proc.poll() is None
+                    await asyncio.sleep(0.025)
+            else:
+                os.set_blocking(master, False)
+
+                async def wait_for(prompt):
+                    output = b""
+                    while prompt not in output:
+                        try:
+                            output += os.read(master, 4096)
+                        except BlockingIOError:
+                            await asyncio.sleep(0.025)
+
+                await wait_for(b"Telegram API ID")
+                if secret:
+                    os.write(master, b"123\n")
+                    await wait_for(b"Telegram API hash")
+                    assert not termios.tcgetattr(slave)[3] & termios.ECHO
+                proc.send_signal(signal.SIGINT)
+        await asyncio.to_thread(proc.wait, timeout=2)
+        assert proc.returncode == 0
+        if os.name != "nt":
+            assert termios.tcgetattr(slave)[3] & termios.ECHO
+        assert not (installation / "telegram.json").exists()
+        with portalocker.Lock(installation.parent / "drive.lock", timeout=0):
+            pass
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if os.name != "nt":
+            os.close(slave)
+            os.close(master)
