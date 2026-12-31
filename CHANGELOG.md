@@ -20,4 +20,4 @@
 
 ### Antes de actualizar
 
-Detén el servicio y conserva una copia protegida de todo `TD_HOME`. Al abrir el índice se añade un identificador a las sesiones existentes y se crea una tabla de confirmaciones de subida. Se conserva el formato de los bloques y de las claves. Para volver atrás, restaura la copia completa junto con la versión anterior.
+Detén el servicio y conserva una copia protegida de todo `TD_HOME`. Al abrir el índice, los identificadores estables se guardan en una tabla auxiliar. Si ya existía la columna `sid`, sus valores se trasladan y `td_sessions` recupera las cuatro columnas que usa la versión anterior. También se crean tablas auxiliares para las subidas. Se conserva el formato de los bloques y de las claves. Para volver atrás, restaura la copia completa junto con la versión anterior.

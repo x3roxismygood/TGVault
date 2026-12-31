@@ -194,4 +194,43 @@ def test_session_upgrade(tmp_path):
         )
         db.execute("INSERT INTO td_sessions VALUES('a','b',100,200)")
     with closing(open_db(tmp_path)) as db:
-        assert db.execute("SELECT sid FROM td_sessions WHERE access='a'").fetchone()[0]
+        assert db.execute("SELECT sid FROM td_session_ids WHERE access='a'").fetchone()[
+            0
+        ]
+
+
+@pytest.mark.parametrize("with_sid", [True, False])
+def test_previous_version_can_login_after_upgrade(tmp_path, with_sid):
+    import sqlite3
+
+    from drive.catalog import DB_NAME
+
+    path = tmp_path / DB_NAME
+    with closing(sqlite3.connect(path)) as db, db:
+        extra = ",sid TEXT" if with_sid else ""
+        db.execute(
+            f"CREATE TABLE td_sessions(access TEXT PRIMARY KEY,refresh TEXT UNIQUE,deadline INTEGER,expires INTEGER{extra})"
+        )
+        db.execute(
+            "INSERT INTO td_sessions(access,refresh,deadline,expires) VALUES('a','b',100,200)"
+        )
+        if with_sid:
+            db.execute("UPDATE td_sessions SET sid='stable'")
+            db.execute("CREATE UNIQUE INDEX td_sid ON td_sessions(sid)")
+    with closing(open_db(tmp_path)):
+        pass
+    with closing(sqlite3.connect(path)) as old, old:
+        old.execute("PRAGMA foreign_keys=ON")
+        old.execute("INSERT INTO td_sessions VALUES('c','d',300,400)")
+        assert old.execute("SELECT * FROM td_sessions WHERE access='a'").fetchone() == (
+            "a",
+            "b",
+            100,
+            200,
+        )
+    with closing(open_db(tmp_path)) as db:
+        ids = dict(db.execute("SELECT access,sid FROM td_session_ids"))
+        assert set(ids) == {"a", "c"} and ids["a"] != ids["c"]
+        if with_sid:
+            assert ids["a"] == "stable"
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()

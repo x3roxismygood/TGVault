@@ -263,8 +263,12 @@ class UI:
             )
             if previous is None:
                 self.db.execute(
-                    "INSERT INTO td_sessions(access,refresh,deadline,expires,sid) VALUES(?,?,?,?,?)",
-                    (*values, uuid.uuid4().hex),
+                    "INSERT INTO td_sessions(access,refresh,deadline,expires) VALUES(?,?,?,?)",
+                    values,
+                )
+                self.db.execute(
+                    "INSERT INTO td_session_ids(access,sid) VALUES(?,?)",
+                    (values[0], uuid.uuid4().hex),
                 )
             elif not self.db.execute(
                 "UPDATE td_sessions SET access=?,refresh=?,deadline=?,expires=? WHERE refresh=? AND expires>unixepoch()",
@@ -295,7 +299,7 @@ class UI:
         key = req.headers.get("Authorization", "")
         access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
         auth = self.db.execute(
-            "SELECT sid FROM td_sessions WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
+            "SELECT sid FROM td_sessions JOIN td_session_ids USING(access) WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
             (access,),
         ).fetchone()
         try:
@@ -588,7 +592,8 @@ class UI:
         if (
             not row
             or not self.db.execute(
-                "SELECT 1 FROM td_sessions WHERE sid=? AND expires>unixepoch()", (sid,)
+                "SELECT 1 FROM td_sessions JOIN td_session_ids USING(access) WHERE sid=? AND expires>unixepoch()",
+                (sid,),
             ).fetchone()
         ):
             raise web.HTTPNotFound()

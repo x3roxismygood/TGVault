@@ -143,7 +143,7 @@ async def test_2fa_and_account_lock(db, monkeypatch):
         errors.PasswordHashInvalidError(None),
         None,
     ]
-    monkeypatch.setattr("drive.telegram.prompt",AsyncMock(return_value="123"))
+    monkeypatch.setattr("drive.telegram.prompt", AsyncMock(return_value="123"))
     await authenticate(client)
     assert client.sign_in.await_count == 4
     bind(db, 111)
@@ -200,7 +200,8 @@ async def test_paused_write_leaves_slots_available(db, tmp_path, monkeypatch):
     gw = Gateway(tmp_path, db, None)
     await gw.put("data/a", None, 1, b"a")
     item = create(db, "0", "a", "data/a", 1)["Id"]
-    db.execute("INSERT INTO td_sessions VALUES('a','b',0,unixepoch()+60,'s')")
+    db.execute("INSERT INTO td_sessions VALUES('a','b',0,unixepoch()+60)")
+    db.execute("INSERT INTO td_session_ids VALUES('a','s')")
     request = SimpleNamespace(match_info={"token": "t"}, headers={}, method="GET")
     ui = SimpleNamespace(
         gw=gw, db=db, links={"t": (time.time() + 30, item, "data/a", False, "s")}
