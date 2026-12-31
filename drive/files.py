@@ -465,7 +465,7 @@ async def upload(gw, uid, index, body, sealed=False):
             raise
 
 
-def erase(gw, item):
+def erase(gw, item, *, keep=False):
     db = gw.db
     if item in (ROOT, TRASH):
         raise ValueError("Carpeta protegida")
@@ -480,7 +480,7 @@ def erase(gw, item):
                 "SELECT 1 FROM entries WHERE source=?", (key,)
             ).fetchone()
         ):
-            gw.retire(key)
+            gw.retire(key, keep=keep)
 
 
 def duplicate(db, row, target):
@@ -533,7 +533,7 @@ def change(gw, op, body):
         row = node(db, item)
         if op == "DELETE file":
             if body.get("skip_soft_delete") or parts(uri)[0] == TRASH:
-                erase(gw, item)
+                erase(gw, item, keep=body.get("unlink") is True)
             else:
                 db.execute(
                     "INSERT OR REPLACE INTO td_trash VALUES(?,?,?,unixepoch())",

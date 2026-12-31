@@ -125,15 +125,22 @@ class Gateway:
         ).rowcount:
             self.db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
 
-    def retire(self, key):
+    def retire(self, key, *, keep=False):
         if self.cached and self.cached[0][0] == key:
             self.clear_cache()
-        self.db.execute(
-            """INSERT OR IGNORE INTO td_retired
-            SELECT message,document,unixepoch() FROM td_parts
-            WHERE key=? AND legacy=0 AND message IS NOT NULL""",
-            (key,),
-        )
+        if keep:
+            if self.db.execute(
+                "SELECT 1 FROM td_parts WHERE key=? AND local IS NOT NULL LIMIT 1",
+                (key,),
+            ).fetchone():
+                raise ValueError("Espera a que termine la subida a Telegram")
+        else:
+            self.db.execute(
+                """INSERT OR IGNORE INTO td_retired
+                SELECT message,document,unixepoch() FROM td_parts
+                WHERE key=? AND legacy=0 AND message IS NOT NULL""",
+                (key,),
+            )
         self.db.execute("DELETE FROM td_parts WHERE key=?", (key,))
         self.db.execute("DELETE FROM td_objects WHERE key=?", (key,))
 

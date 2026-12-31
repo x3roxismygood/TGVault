@@ -28,6 +28,81 @@
     margin-inline-start: 0;
   }
 
+  .MuiDialog-paper:has(.tgv-delete-option) {
+    --panel: #20242B;
+    --options: #171A1F;
+    --line: #323842;
+    --info: #172F40;
+    --accent: #54B6EB;
+    --message: #C6E9FF;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  html:has(meta[name="theme-color"][content="#F4F5F7" i]) .MuiDialog-paper:has(.tgv-delete-option) {
+    --panel: #FFFFFF;
+    --options: #F4F5F7;
+    --line: #DDE0E5;
+    --info: #EAF6FD;
+    --accent: #096EAA;
+    --message: #174D6B;
+  }
+  .MuiDialog-paper:has(.tgv-delete-option) {
+    & .MuiAlert-root {
+      background: var(--info);
+      color: var(--message);
+    }
+    & .MuiDialogContentText-root, & .MuiAlert-message {
+      word-break: normal;
+      overflow-wrap: anywhere;
+    }
+    & .MuiAlert-icon, & .MuiButton-textPrimary { color: var(--accent); }
+    & .MuiAccordion-root {
+      background: var(--options);
+      border: 1px solid var(--line);
+    }
+    & .MuiAccordionSummary-root button { background: transparent; }
+    & .MuiAccordionSummary-root button:hover { background: var(--line); }
+    & .MuiAccordionDetails-root { padding: 4px 12px 10px 16px; }
+  }
+  .tgv-delete-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 42px;
+  }
+  .tgv-delete-option button {
+    display: grid;
+    place-items: center;
+    flex: 0 0 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--accent);
+    cursor: help;
+  }
+  .tgv-delete-option button::before {
+    content: "i";
+    font: bold 13px/16px Helvetica, Arial, sans-serif;
+    border: 1.6px solid currentColor;
+    border-radius: 50%;
+    width: 16px;
+    height: 16px;
+    box-sizing: content-box;
+  }
+  .tgv-delete-option button:is(:hover, :focus-visible) { background: var(--info); }
+  .tgv-delete-option button:focus-visible { outline: 2px solid currentColor; }
+  .MuiTooltip-tooltip.tgv-delete-tip {
+    background: #323842;
+    color: #FFFFFF;
+    padding: 9px 12px;
+    font-size: 13px;
+    line-height: 1.45;
+    max-width: min(280px, 85vw);
+  }
+  .MuiTooltip-arrow.tgv-delete-arrow { color: #323842; }
+
   /* Con los permisos de TGVault, Más solo ofrece restablecer miniaturas. */
   [role="menuitem"]:has(path[d^="M16.5 2a5.5 5.5 0 0 0-5.348"]),
   [role="menuitem"]:has(path[d^="M12 6.5a5.5 5.5 0 1 0-11"]) {

@@ -227,6 +227,65 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "language,scheme,width", [("es-ES", "dark", 1280), ("en-US", "light", 390)]
+)
+async def test_delete_dialog(site, language, scheme, width):
+    url, username, password = site
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page(
+            locale=language,
+            color_scheme=scheme,
+            viewport={"width": width, "height": 844},
+            has_touch=width < 600,
+            is_mobile=width < 600,
+        )
+        page.set_default_timeout(10000)
+        await page.goto(url)
+        await page.fill("#username", username)
+        await page.press("#username", "Enter")
+        await page.fill("#password", password)
+        await page.press("#password", "Enter")
+        await (
+            page.locator("[data-rect-id]")
+            .filter(has_text="Prueba.txt")
+            .first.click(button="right")
+        )
+        labels = await (
+            await page.request.get(f"{url}/locales/{language}/application.json")
+        ).json()
+        await page.get_by_role(
+            "menuitem", name=labels["fileManager"]["delete"], exact=True
+        ).click()
+        dialog = page.get_by_role("dialog")
+        alert = dialog.locator(".MuiAlert-message")
+        await alert.wait_for()
+        assert "0 " not in await alert.inner_text()
+        await dialog.locator(".MuiAccordionSummary-root").click()
+        boxes = dialog.get_by_role("checkbox")
+        for i, option in enumerate(("skipSoftDelete", "unlinkOnly")):
+            help_button = dialog.get_by_role(
+                "button", name=labels["modals"][option], exact=True
+            )
+            if width < 600:
+                await help_button.tap()
+            else:
+                await help_button.hover()
+            await playwright.expect(page.get_by_role("tooltip")).to_have_text(
+                labels["modals"][option + "Des"]
+            )
+            await playwright.expect(page.locator(".tgv-delete-tip")).to_have_css(
+                "opacity", "1"
+            )
+            assert not await boxes.nth(i).is_checked()
+            if i == 0:
+                await boxes.first.check()
+        assert await dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        await browser.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("language,mode", [("es-ES", "enhanced"), ("es-ES", "maximum")])
 async def test_protected_download(
     site, mode, tmp_path, unused_tcp_port_factory, monkeypatch
