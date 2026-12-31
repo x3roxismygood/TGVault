@@ -5,7 +5,7 @@
   <img src="Design/horizontal-transparente-para-fondo-claro.svg" width="340" alt="TGVault">
 </picture>
 
-Gestor de archivos personal que utiliza Telegram como almacenamiento.
+Gestor de archivos personal que utiliza Telegram como almacenamiento ilimitado.
 
 [![Test](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml/badge.svg)](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
@@ -22,9 +22,9 @@ Gestor de archivos personal que utiliza Telegram como almacenamiento.
 [![Release](https://img.shields.io/github/v/release/x3roxismygood/TGVault)](https://github.com/x3roxismygood/TGVault/releases/latest)
 -->
 
-[Inicio rápido](#inicio-rápido) ·
-[Cifrado](#cifrado) ·
-[Configuración](#configuración) ·
+[Inicio rápido](#inicio-rápido) -
+[Cifrado](#cifrado) -
+[Configuración](#configuración) -
 [Reportar un fallo](https://github.com/x3roxismygood/TGVault/issues/new)
 
 </div>
