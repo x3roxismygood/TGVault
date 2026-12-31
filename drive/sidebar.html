@@ -21,6 +21,13 @@
     display: none;
   }
 
+  .MuiAvatar-root:has(> img[src*="/user/avatar/owner"]) {
+    background-color: transparent;
+  }
+  .MuiTextField-root:has(input[maxlength="255"]) .MuiFormHelperText-root {
+    margin-inline-start: 0;
+  }
+
   /* Con los permisos de TGVault, Más solo ofrece restablecer miniaturas. */
   [role="menuitem"]:has(path[d^="M16.5 2a5.5 5.5 0 0 0-5.348"]),
   [role="menuitem"]:has(path[d^="M12 6.5a5.5 5.5 0 1 0-11"]) {

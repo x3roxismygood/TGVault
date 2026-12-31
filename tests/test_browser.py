@@ -108,6 +108,21 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         ):
             assert not await page.get_by_text(title, exact=True).is_visible()
         await page.get_by_text(settings["avatar"], exact=True).wait_for()
+        avatar = page.locator(
+            '.MuiContainer-root .MuiAvatar-root:has(img[src*="avatar/owner"])'
+        )
+        assert (
+            await avatar.evaluate("el => getComputedStyle(el).backgroundColor")
+            == "rgba(0, 0, 0, 0)"
+        )
+        nick = page.locator('input[maxlength="255"]')
+        hint = page.get_by_text(settings["nickNameDes"], exact=True)
+        assert (await hint.bounding_box())["x"] == (await nick.bounding_box())["x"]
+        for field in (nick, hint):
+            assert await field.evaluate("el => getComputedStyle(el).textAlign") in (
+                "left",
+                "start",
+            )
         await page.locator('input[accept="image/*"]').set_input_files(
             "Design/icono-app-192.png"
         )
@@ -398,33 +413,96 @@ async def test_two_factor_login(site):
             await page.locator(".option.on").filter(has_text="Estándar").wait_for()
 
         await login(password)
-        await page.get_by_text("Seguridad de la cuenta", exact=True).click()
-        form = page.locator("#account")
+        change = page.locator("#change-password")
+        form = page.locator("#two-factor")
+        summary = page.locator("summary").filter(has_text="Cambiar contraseña")
+        assert await summary.is_visible()
+        assert not await change.is_visible() and not await form.is_visible()
+        await page.get_by_text("Verificación en dos pasos", exact=True).click()
+        assert not await change.is_visible()
+        copy = form.get_by_role("button", name="Copiar códigos")
+        download = form.get_by_role("button", name="Descargar .txt")
+        regenerate = form.get_by_role(
+            "button", name="Regenerar códigos de recuperación"
+        )
+        assert not await regenerate.is_visible()
+        assert not await copy.is_visible() and not await download.is_visible()
         await form.locator("[name=password]").fill(password)
-        await form.locator("#enroll").click()
-        await form.locator("#enable").wait_for()
-        secret = (await form.locator("output").inner_text()).split()[-1]
+        await form.locator("[value=enroll]").click()
+        await form.locator("[value=enable]").wait_for()
+        qr = form.locator("img")
+        assert await qr.count() == 1
+        await qr.evaluate("img => img.decode()")
+        manual = form.locator("details")
+        assert not await manual.locator("code").is_visible()
+        await manual.locator("summary").click()
+        secret = await manual.locator("code").inner_text()
         code = TOTP(base64.b32decode(secret), 6, hashes.SHA1(), 30).generate(
             int(time.time())
         )
         await form.locator("[name=code]").fill(code.decode())
-        await form.locator("#enable").click()
-        await form.locator("#disable").wait_for()
-        codes = (await form.locator("output").inner_text()).splitlines()[1:]
+        await form.locator("[name=code]").press("Enter")
+        await form.locator("[value=disable]").wait_for()
+        assert not await qr.is_visible()
+        assert not await qr.get_attribute("src")
+        assert not await manual.locator("code").text_content()
+        assert await copy.is_visible() and await download.is_visible()
+        text = await form.locator("#recovery output").inner_text()
+        codes = text.splitlines()
         assert len(codes) == 10
-        new = secrets.token_hex(16)
+        await page.evaluate(
+            "() => { navigator.clipboard.writeText = async s => { window.copied = s } }"
+        )
+        await copy.click()
+        assert await page.evaluate("window.copied") == text
+        await page.evaluate(
+            "() => { navigator.clipboard.writeText = async () => { throw new DOMException() } }"
+        )
+        await copy.click()
+        assert (await page.evaluate("getSelection().toString()")).splitlines() == codes
+        async with page.expect_download() as saved:
+            await download.click()
+        file = await saved.value
+        assert file.suggested_filename.endswith(".txt")
+        assert (await file.path()).read_text(encoding="utf-8") == text
+        assert await regenerate.is_visible()
+        await regenerate.click()
+        assert not await form.locator("[value=disable]").is_visible()
+        await form.get_by_role("button", name="Cancelar").click()
+        assert await form.locator("#recovery output").inner_text() == text
+        await regenerate.click()
         await form.locator("[name=password]").fill(password)
-        await form.locator("[name=code]").fill(codes[0])
-        await form.locator("[name=next]").fill(new)
-        await form.locator("[name=repeat]").fill(new)
+        next_code = TOTP(base64.b32decode(secret), 6, hashes.SHA1(), 30).generate(
+            int(time.time()) + 30
+        )
+        await form.locator("[name=code]").fill(next_code.decode())
+        await form.locator("[name=code]").press("Enter")
+        await form.locator("[value=disable]").wait_for()
+        fresh = (await form.locator("#recovery output").inner_text()).splitlines()
+        assert len(fresh) == 10 and set(fresh).isdisjoint(codes)
+        assert await copy.is_visible() and await download.is_visible()
+        codes = fresh
+        new = secrets.token_hex(16)
+        await summary.click()
+        await change.locator("[name=password]").fill(password)
+        await change.locator("[name=code]").fill(codes[0])
+        await change.locator("[name=next]").fill(new)
+        await change.locator("[name=repeat]").fill(new)
         async with page.expect_navigation():
-            await form.locator("[value=password]").click()
-        await page.get_by_text("Seguridad de la cuenta", exact=True).click()
-        await form.locator("#disable").wait_for()
+            await change.locator("[name=repeat]").press("Enter")
+        await page.get_by_text("Verificación en dos pasos", exact=True).click()
+        await form.locator("[value=disable]").wait_for()
+        assert not await copy.is_visible() and not await download.is_visible()
         await page.close()
         page = await browser.new_page()
         page.set_default_timeout(10000)
         await login(new, codes[1])
+        form = page.locator("#two-factor")
+        await page.get_by_text("Verificación en dos pasos", exact=True).click()
+        await form.locator("[name=password]").fill(new)
+        await form.locator("[name=code]").fill(codes[2])
+        await form.locator("[value=disable]").click()
+        await form.locator("[value=enroll]").wait_for()
         await browser.close()
 
 

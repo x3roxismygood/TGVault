@@ -1,4 +1,5 @@
 import base64
+import io
 import secrets
 import time
 from contextlib import closing
@@ -6,13 +7,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+import qrcode
 from aiohttp import ClientSession, CookieJar
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
+from PIL import Image
 
 from drive.catalog import meta, open_db, set_meta
-from drive.gateway import Gateway, master_path
+from drive.gateway import Gateway, master_path, sha
 from drive.telegram import upload_one
 from drive.tgvault import running, setup
 
@@ -118,10 +121,14 @@ async def test_sessions_totp_and_password(account):
     other = next(s["sid"] for s in sessions if not s["current"])
     assert (await client.post(path + "revoke", json={"sid": other})).status == 200
     assert len((await (await client.get(path[:-1])).json())["sessions"]) == 1
-    secret = (
-        await (await client.post(path + "enroll", json={"password": password})).json()
-    )["secret"]
-    totp = TOTP(base64.b32decode(secret), 6, hashes.SHA1(), 30)
+    response = await client.post(path + "enroll", json={"password": password})
+    assert "no-store" in response.headers["Cache-Control"]
+    enrollment = await response.json()
+    totp = TOTP(base64.b32decode(enrollment["secret"]), 6, hashes.SHA1(), 30)
+    uri = totp.get_provisioning_uri("user", "TGVault")
+    expected = qrcode.make(uri, box_size=4).get_image()
+    with Image.open(io.BytesIO(base64.b64decode(enrollment["qr"]))) as qr:
+        assert qr.copy() == expected
     otp = totp.generate(int(time.time())).decode()
     response = await client.post(
         path + "enable", json={"password": password, "code": otp}
@@ -143,6 +150,55 @@ async def test_sessions_totp_and_password(account):
     assert (await login(codes[2]))["code"] != 0
     password = new
     assert (await login(codes[2]))["code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_regenerate_codes(account):
+    client, gw, password = account
+    path = "/api/ui/privacy/"
+
+    async def regenerate(code, access=password):
+        return await client.post(
+            path + "regenerate", json={"password": access, "code": code}
+        )
+
+    def saved():
+        return {row[0] for row in gw.db.execute("SELECT digest FROM td_codes")}
+
+    assert (await regenerate("123456")).status == 403
+    response = await client.post(path + "enroll", json={"password": password})
+    secret = base64.b32decode((await response.json())["secret"])
+    totp = TOTP(secret, 6, hashes.SHA1(), 30)
+    now = int(time.time())
+    first = totp.generate(now).decode()
+    response = await client.post(
+        path + "enable", json={"password": password, "code": first}
+    )
+    old = (await response.json())["codes"]
+    current = totp.generate(now + 30).decode()
+    assert (await regenerate(current, "incorrecta")).status == 403
+    assert (await regenerate("")).status == 403
+    assert (await regenerate(first)).status == 403
+    assert (await regenerate(old[0])).status == 403
+    assert saved() == {sha(code.encode()) for code in old}
+
+    response = await regenerate(current)
+    assert response.status == 200 and "no-store" in response.headers["Cache-Control"]
+    codes = (await response.json())["codes"]
+    assert len(set(codes)) == 10 and set(codes).isdisjoint(old)
+    assert (await regenerate(current)).status == 403
+    assert saved() == {sha(code.encode()) for code in codes}
+
+    async def login(code):
+        response = await client.post(
+            "/api/v4/session/token",
+            json={"username": "user", "password": password, "code": code},
+        )
+        return (await response.json())["code"]
+
+    assert await login(old[0]) != 0
+    assert await login(codes[0]) == 0
+    assert await login(codes[0]) != 0
 
 
 @pytest.mark.asyncio

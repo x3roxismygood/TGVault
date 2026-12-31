@@ -27,7 +27,7 @@ from aiohttp import web
 from cryptography.exceptions import InvalidTag
 from PIL import Image
 
-from .account import factor, verify_factor
+from .account import factor, replace_codes, verify_factor
 from .backup import (
     SQLITE,
     decrypt_index,
@@ -377,7 +377,9 @@ class UI:
                 pass
         return peer
 
-    async def check_password(self, req, username, password, code=""):
+    async def check_password(
+        self, req, username, password, code="", *, require_totp=False
+    ):
         async with self.login_lock:
             now = time.monotonic()
             ip = self.login_ip(req)
@@ -393,7 +395,7 @@ class UI:
             if (
                 not hmac.compare_digest(candidate, meta(self.db, "password"))
                 or username.strip().casefold() != meta(self.db, "username")
-                or not verify_factor(self.gw, code)
+                or not verify_factor(self.gw, code, require_totp=require_totp)
             ):
                 failures.append(now)
                 return False
@@ -554,9 +556,12 @@ class UI:
                 return private({})
             if action == "challenge" and data.get("action") == "unlock":
                 return private(self.privacy.challenge(sid, data, origin))
-            if not await self.recheck(req, data):
+            if not await self.recheck(req, data, require_totp=action == "regenerate"):
                 raise web.HTTPForbidden()
             self.privacy.require_access(req)
+            if action == "regenerate":
+                with self.db:
+                    return private({"codes": replace_codes(self.db)})
             if action == "challenge":
                 return private(self.privacy.challenge(sid, data, origin))
             if action == "password":
@@ -598,10 +603,14 @@ class UI:
             raise web.HTTPBadRequest() from None
         raise web.HTTPNotFound()
 
-    async def recheck(self, req, data):
+    async def recheck(self, req, data, *, require_totp=False):
         password = data.get("password")
         return isinstance(password, str) and await self.check_password(
-            req, meta(self.db, "username"), password, data.get("code", "")
+            req,
+            meta(self.db, "username"),
+            password,
+            data.get("code", ""),
+            require_totp=require_totp,
         )
 
     async def api(self, req):

@@ -26,7 +26,8 @@ function lock() {
   discardMigration();
   clearInterval(timer);
   panel?.querySelectorAll('input[type="password"],input[type="file"]').forEach((input) => { input.value = ""; });
-  if (panel) panel.querySelector("#account output").textContent = "";
+  panel?.querySelectorAll(".overview output").forEach((out) => { out.textContent = ""; });
+  if (panel && settings) enrollment(panel.querySelector("#two-factor"));
   clear(pair);
   clear(signing);
   signing = undefined;
@@ -224,6 +225,11 @@ tgv-privacy #security-mode {max-width:620px}
 tgv-privacy #security-mode label {display:block}
 tgv-privacy #back {padding:6px 0;border:0;margin-bottom:10px}
 tgv-privacy #warning {border-left:3px solid #e39727;padding:10px 12px;background:#eb9a2212}
+tgv-privacy #enrollment img {display:block;max-width:100%;margin:12px auto;image-rendering:pixelated}
+tgv-privacy #enrollment details {margin-bottom:12px}
+tgv-privacy #enrollment code {display:block;margin-top:6px;overflow-wrap:anywhere;user-select:all}
+tgv-privacy #recovery:has(output:empty) {display:none}
+tgv-privacy #recovery output {font-family:monospace;user-select:all}
 @media(max-width:680px){
  tgv-privacy .option {flex-wrap:wrap;padding:14px;gap:10px}
  tgv-privacy .option button {width:100%}
@@ -289,21 +295,43 @@ tgv-privacy #warning {border-left:3px solid #e39727;padding:10px 12px;background
 </form>
 <output id="result" aria-live="polite"></output>
 <div class="overview">
-<details class="box"><summary><strong>Seguridad de la cuenta</strong></summary>
-<form id="account" method="post">
-<p>Introduce tu contraseña actual y, si usas verificación en dos pasos, un código del autenticador o de recuperación.</p>
+<details class="box"><summary><strong>Cambiar contraseña</strong></summary>
+<form id="change-password" method="post">
+<p>Al cambiar la contraseña se cerrarán las demás sesiones.</p>
 <input type="password" name="password" placeholder="Contraseña actual" autocomplete="current-password" required>
-<input type="password" name="code" placeholder="Código de verificación" autocomplete="one-time-code">
+<input type="password" name="code" placeholder="Código del autenticador o de recuperación" autocomplete="one-time-code" hidden>
+<input type="password" name="next" placeholder="Nueva contraseña" autocomplete="new-password" required>
+<input type="password" name="repeat" placeholder="Repite la nueva contraseña" autocomplete="new-password" required>
+<button value="password">Cambiar contraseña</button>
+<output aria-live="polite"></output>
+</form>
+</details>
+<details class="box"><summary><strong>Verificación en dos pasos</strong></summary>
+<form id="two-factor" method="post">
+<p>Al iniciar sesión se te pedirá un código de tu aplicación de autenticación.</p>
+<p id="replace-notice" hidden>Los códigos anteriores dejarán de funcionar al confirmar. Introduce tu contraseña y un código nuevo de 6 dígitos de tu autenticador.</p>
+<input type="password" name="password" placeholder="Contraseña actual" autocomplete="current-password" required>
+<div id="enrollment" hidden>
+<p>Escanea el QR con tu aplicación de autenticación e introduce el código de 6 dígitos. Tienes 5 minutos para confirmarlo.</p>
+<img alt="Código QR para configurar TGVault en tu autenticador">
+<details><summary>Introducir la clave manualmente</summary><code></code></details>
+</div>
+<input type="password" name="code" placeholder="Código del autenticador o de recuperación" autocomplete="one-time-code" hidden>
 <div class="actions">
-<button id="enroll" value="enroll">Activar verificación en dos pasos</button>
-<button id="enable" value="enable" hidden>Confirmar código</button>
-<button id="disable" value="disable" hidden>Desactivar verificación en dos pasos</button>
+<button value="enroll">Activar verificación en dos pasos</button>
+<button type="button" id="regenerate" hidden>Regenerar códigos de recuperación</button>
 </div>
 <output aria-live="polite"></output>
-<p>Al cambiar la contraseña se cerrarán las demás sesiones.</p>
-<input type="password" name="next" placeholder="Nueva contraseña" autocomplete="new-password">
-<input type="password" name="repeat" placeholder="Repite la nueva contraseña" autocomplete="new-password">
-<button value="password">Cambiar contraseña</button>
+<div id="recovery">
+<strong>Códigos de recuperación</strong>
+<p>Guárdalos en un lugar seguro. Solo se muestran ahora y cada código sirve una vez.</p>
+<output></output>
+<div class="actions">
+<button type="button" id="copy-codes">Copiar códigos</button>
+<button type="button" id="download-codes">Descargar .txt</button>
+<span role="status"></span>
+</div>
+</div>
 </form>
 </details>
 <details class="box"><summary><strong>Sesiones activas</strong></summary><div id="sessions"></div>
@@ -504,7 +532,8 @@ async function call(action, body, binary = false) {
   if (!res.ok) throw Error({
     400: "Comprueba los datos y la clave seleccionada.",
     401: "Vuelve a entrar en Preferencias.",
-    403: "Comprueba la clave, la contraseña web y el segundo factor.",
+    403: action === "regenerate" ? "Comprueba la contraseña y usa un código nuevo del autenticador." :
+      "Comprueba la clave, la contraseña web y el segundo factor.",
     409: "Comprueba la copia y termina las subidas pendientes.",
     429: "Demasiados intentos. Espera un minuto.",
   }[res.status] || "No se pudo completar la operación.");
@@ -566,15 +595,65 @@ async function readKey(file, pass) {
   }
 }
 
-function account(node) {
-  const form = node.querySelector("#account");
+let enrollmentTimer;
+function enrollment(form, setup, regenerate = false) {
+  clearTimeout(enrollmentTimer);
+  const box = form.querySelector("#enrollment");
+  const img = box.querySelector("img");
+  const button = form.querySelector("button");
+  const toggle = form.querySelector("#regenerate");
+  toggle.hidden = !settings.totp;
+  toggle.textContent = regenerate ? "Cancelar" : "Regenerar códigos de recuperación";
+  form.querySelector("#replace-notice").hidden = !regenerate;
+  box.hidden = !setup;
+  box.querySelector("details").open = false;
+  box.querySelector("code").textContent = setup?.secret || "";
+  const code = form.elements.code;
+  code.required = !!setup || settings.totp;
+  code.hidden = !code.required;
+  code.placeholder = setup || regenerate ? "Código del autenticador" : "Código del autenticador o de recuperación";
+  if (setup || regenerate) {
+    code.pattern = "[0-9]{6}";
+    code.inputMode = "numeric";
+  } else {
+    code.removeAttribute("pattern");
+    code.removeAttribute("inputmode");
+  }
+  if (setup) {
+    img.src = "data:image/png;base64," + setup.qr;
+    button.value = "enable";
+    button.textContent = "Confirmar código";
+    enrollmentTimer = setTimeout(() => {
+      form.reset();
+      enrollment(form);
+      form.querySelector("output").textContent = "El código QR ha caducado. Vuelve a iniciar la activación.";
+    }, 300000);
+  } else {
+    img.removeAttribute("src");
+    button.value = regenerate ? "regenerate" : settings.totp ? "disable" : "enroll";
+    button.textContent = regenerate ? "Confirmar regeneración" :
+      settings.totp ? "Desactivar verificación en dos pasos" : "Activar verificación en dos pasos";
+  }
+}
+
+function account(form) {
   const out = form.querySelector("output");
+  const toggle = form.querySelector("#regenerate");
+  if (toggle) toggle.onclick = () => {
+    const regenerate = form.querySelector("button").value !== "regenerate";
+    form.elements.password.value = "";
+    form.elements.code.value = "";
+    out.textContent = "";
+    enrollment(form, null, regenerate);
+    if (regenerate) form.elements.password.focus();
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
     const action = e.submitter.value;
     const button = e.submitter;
     out.textContent = "";
     button.disabled = true;
+    if (toggle) toggle.disabled = true;
     try {
       const body = credentials(form);
       if (action === "password") {
@@ -595,20 +674,24 @@ function account(node) {
         return;
       }
       if (result.secret) {
-        form.querySelector("#enroll").hidden = true;
-        form.elements.code.hidden = false;
-        form.querySelector("#enable").hidden = false;
-        out.textContent = "Añade esta clave a tu autenticador y confirma el primer código. " + result.secret;
+        enrollment(form, result);
         return;
       }
       form.reset();
+      enrollment(form);
+      if (result.codes) {
+        if (action === "regenerate") out.textContent = "Códigos renovados. Los anteriores ya no funcionan.";
+        form.querySelector("#recovery [role=status]").textContent = "";
+        form.querySelector("#recovery output").value = result.codes.join("\n");
+      } else {
+        out.textContent = "Verificación en dos pasos desactivada.";
+      }
       await policy();
-      out.textContent = result.codes ? "Guarda estos códigos de un solo uso. Solo se muestran ahora.\n" + result.codes.join("\n") :
-        "Verificación en dos pasos desactivada.";
     } catch (err) {
       out.textContent = err.message;
     } finally {
       button.disabled = false;
+      if (toggle) toggle.disabled = false;
       form.elements.code.value = "";
       if (action !== "enroll") form.elements.password.value = "";
     }
@@ -616,10 +699,12 @@ function account(node) {
 }
 
 function sessions(node) {
-  node.querySelector("#account [name=code]").hidden = !settings.totp;
-  node.querySelector("#enroll").hidden = settings.totp;
-  node.querySelector("#enable").hidden = true;
-  node.querySelector("#disable").hidden = !settings.totp;
+  const form = node.querySelector("#two-factor");
+  const action = form.querySelector("button").value;
+  if (settings.totp ? action !== "regenerate" : action !== "enable") enrollment(form);
+  const code = node.querySelector("#change-password [name=code]");
+  code.required = settings.totp;
+  code.hidden = !settings.totp;
   const list = node.querySelector("#sessions");
   list.replaceChildren();
   for (const session of settings.sessions) {
@@ -667,7 +752,26 @@ async function mount(stack) {
       node.querySelector("#index-time").textContent = err.message;
     }
   };
-  account(node);
+  account(node.querySelector("#change-password"));
+  account(node.querySelector("#two-factor"));
+  const codes = node.querySelector("#recovery output");
+  const status = node.querySelector("#recovery [role=status]");
+  node.querySelector("#copy-codes").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(codes.value);
+      status.textContent = "Códigos copiados.";
+    } catch {
+      window.getSelection().selectAllChildren(codes);
+      status.textContent = "Copia los códigos seleccionados manualmente.";
+    }
+  };
+  node.querySelector("#download-codes").onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([codes.value], { type: "text/plain;charset=utf-8" }));
+    link.download = "tgvault-codigos-de-recuperacion.txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
   const fields = form.elements;
   const hideSecrets = () => {
     for (const input of form.querySelectorAll('input[type="password"],input[type="file"]')) input.value = "";
@@ -820,6 +924,7 @@ function showFactor() {
 const watch = new MutationObserver(() => {
   showFactor();
   if (panel && !panel.isConnected) {
+    clearTimeout(enrollmentTimer);
     discardMigration();
     archive = null;
     panel = undefined;
