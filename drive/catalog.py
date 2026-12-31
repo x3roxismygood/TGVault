@@ -35,6 +35,14 @@ CREATE INDEX IF NOT EXISTS td_parent ON FSitems(ParentId);
 CREATE INDEX IF NOT EXISTS td_source ON td_map(source);
 CREATE TABLE IF NOT EXISTS td_objects (
  key TEXT PRIMARY KEY, size INTEGER NOT NULL, etag TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS td_formats (
+ key TEXT PRIMARY KEY REFERENCES td_objects(key) ON DELETE CASCADE,
+ mode TEXT NOT NULL, generation TEXT);
+CREATE TABLE IF NOT EXISTS td_keys (
+ generation TEXT PRIMARY KEY, wrapped BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS td_codes (digest TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS td_logins (
+ sid TEXT PRIMARY KEY, started INTEGER NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS td_receipts (
  upload TEXT PRIMARY KEY, key TEXT NOT NULL REFERENCES td_objects(key) ON DELETE CASCADE,
  num INTEGER NOT NULL, expires INTEGER NOT NULL);
@@ -66,9 +74,20 @@ def open_db(root):
     db.execute("PRAGMA foreign_keys=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.executescript(SCHEMA)
+    if meta(db, "initialized") and not meta(db, "mode"):
+        with db:
+            migrate_formats(db)
     migrate_sessions(db)
     migrate_pins(db)
     return db
+
+
+def migrate_formats(db):
+    set_meta(db, "mode", "inherited")
+    db.execute("""INSERT OR IGNORE INTO td_formats
+        SELECT o.key,CASE WHEN p.legacy THEN 'import' ELSE 'inherited' END,
+               CASE WHEN NOT p.legacy THEN '' END
+        FROM td_objects o JOIN td_parts p ON o.key=p.key AND p.num=1""")
 
 
 def migrate_sessions(db):
@@ -143,10 +162,10 @@ def copy_index(source: Path, root: Path):
 ROOT = "0"
 TRASH = "trash"
 NODES = """SELECT f.*,m.source,coalesce(m.display_name,f.Name) label,
-            t.parent old_parent,t.name old_name,t.removed,x.attrs
+            t.parent old_parent,t.name old_name,t.removed,x.attrs,g.mode,v.context
             FROM FSitems f JOIN td_map m ON m.item=f.Id
             LEFT JOIN td_trash t ON t.item=f.Id
-            LEFT JOIN td_metadata x ON x.item=f.Id """
+            LEFT JOIN td_metadata x ON x.item=f.Id LEFT JOIN td_formats g ON m.source=g.key LEFT JOIN td_private v ON m.source=v.key """
 
 
 def node(db, item):
@@ -244,6 +263,7 @@ def mapped(db):
                     "INSERT INTO td_parts(key,num,size,message,legacy) VALUES(?,1,?,?,1)",
                     (key, size, message >> 20),
                 )
+                db.execute("INSERT INTO td_formats VALUES(?,'import',NULL)", (key,))
             db.execute(
                 "INSERT INTO td_map(item,source,original_name,display_name) VALUES(?,?,?,?)",
                 (item, key, row["Name"], label),

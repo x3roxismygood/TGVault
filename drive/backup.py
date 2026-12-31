@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -9,9 +10,32 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-from .catalog import DB_NAME, SCHEMA, meta, set_meta
+from .catalog import (
+    DB_NAME,
+    SCHEMA,
+    configure,
+    meta,
+    migrate_formats,
+    open_db,
+    set_meta,
+)
 from .console import prompt
-from .gateway import sha
+from .gateway import master_path, sha
+from .privacy import seal
+
+SEALED = b"TGVault index v2\n"
+SETTINGS = (
+    "initialized",
+    "owner",
+    "pins",
+    "recipient",
+    "index_id",
+    "generation",
+    "mode",
+    "export_locked",
+    "public",
+    "revision",
+)
 
 HEADER = b"TGVault index v1\n"
 KEY_HEADER = b"TGVault master.key v1\n"
@@ -26,6 +50,8 @@ TABLES = (
     "td_private",
     "td_parts",
     "td_retired",
+    "td_formats",
+    "td_keys",
 )
 
 
@@ -56,12 +82,26 @@ def snapshot(root, cipher, previous):
                 db.execute(
                     f"INSERT INTO main.{table}({columns}) SELECT {columns} FROM src.{table}"
                 )
-            db.execute("""INSERT INTO td_meta SELECT name,value FROM src.td_meta
-                WHERE name IN ('initialized','owner','pins','recipient','index_id') ORDER BY name""")
+            db.execute(
+                f"""INSERT INTO td_meta SELECT name,value FROM src.td_meta
+                WHERE name IN ({",".join("?" for _ in SETTINGS)}) ORDER BY name""",
+                SETTINGS,
+            )
+        mode = meta(db, "mode")
+        if mode == "maximum":
+            public = bytes.fromhex(meta(db, "public"))
+            if sha(public) != meta(db, "recipient"):
+                raise ValueError("Huella del índice incorrecta")
+            header = SEALED + bytes.fromhex(
+                meta(db, "index_id") + meta(db, "recipient")
+            )
+            master = master_path(root, db).read_bytes()
         plain = db.serialize()
     digest = sha(plain)
     if digest == previous:
         return
+    if mode == "maximum":
+        return digest, header + seal(public, master + plain, header)
     nonce = os.urandom(12)
     return digest, HEADER + nonce + cipher.encrypt(nonce, plain, HEADER)
 
@@ -131,13 +171,20 @@ async def restore_index(root, archive, master_key):
     key = await read_master_key(master_key)
     payload = archive.read_bytes()
     plain = decrypt_index(payload, key)
-    (root / DB_NAME).write_bytes(plain)
-    (root / "master.key").write_bytes(key)
+    if (root / DB_NAME).exists():
+        raise ValueError("Ya existe el índice de destino")
+    with closing(open_db(root)) as db:
+        configure(db, "")
+        install_index(root, db, plain, key, None, sha(payload), sealed=b"")
+        with db:
+            db.execute("DELETE FROM td_meta WHERE name='index_digest'")
     return sha(payload)
 
 
-def empty_index(db):
-    if any(meta(db, name) for name in ("owner", "index_id", "pins", "recipient")):
+def empty_index(db, *, bound=False):
+    if (not bound and meta(db, "owner")) or any(
+        meta(db, name) for name in ("index_id", "pins", "recipient")
+    ):
         return False
     if (
         db.execute("""SELECT count(*) FROM FSitems WHERE Id IN ('-1','0')
@@ -153,21 +200,57 @@ def empty_index(db):
         UNION ALL SELECT 1 FROM td_retired LIMIT 1""").fetchone()
 
 
-def install_index(root, db, plain, key, msg, digest):
+def install_index(root, db, plain, key, msg, digest, *, sealed=None):
     # Durante el inicio de sesión la web ya puede aceptar subidas.
-    if not empty_index(db):
+    if not empty_index(db, bound=True) or (
+        msg and meta(db, "owner", str(msg.chat_id)) != str(msg.chat_id)
+    ):
         raise ValueError("El índice local ha cambiado. Se cancela la restauración")
     db.execute("ATTACH ':memory:' AS saved")
     try:
         db.deserialize(plain, name="saved")
         if db.execute("PRAGMA saved.quick_check").fetchone()[0] != "ok":
             raise ValueError("El índice de la copia no es válido")
+        if db.execute(
+            "SELECT 1 FROM saved.sqlite_schema WHERE type IN ('trigger','view')"
+        ).fetchone():
+            raise ValueError("Esquema de copia incorrecto")
         settings = dict(db.execute("SELECT name,value FROM saved.td_meta"))
-        if settings.get("owner") != str(
-            msg.chat_id
-        ) or msg.raw_text != "TGVault · " + settings.get("index_id", ""):
+        if settings.get("mode", "inherited") not in (
+            "inherited",
+            "standard",
+            "maximum",
+            "enhanced",
+        ):
+            raise ValueError("Modo desconocido")
+        if (
+            not re.fullmatch("[a-f0-9]{32}", settings.get("index_id", ""))
+            or not settings.get("owner", "").isdecimal()
+        ):
+            raise ValueError("Identificador de índice incorrecto")
+        if settings.get("mode") in ("enhanced", "maximum"):
+            public = bytes.fromhex(settings.get("public", ""))
+            if len(public) != (32 if settings["mode"] == "enhanced" else 1216) or sha(
+                public
+            ) != settings.get("recipient"):
+                raise ValueError("Falta la clave de verificación")
+            if settings["mode"] == "enhanced" and not settings.get("export_locked"):
+                raise ValueError("Copia de recuperación sin confirmar")
+        if sealed is not None:
+            if sealed:
+                if settings.get(
+                    "mode"
+                ) != "maximum" or sealed != SEALED + bytes.fromhex(
+                    settings["index_id"] + settings["recipient"]
+                ):
+                    raise ValueError("La copia no corresponde a esta clave")
+            elif settings.get("mode") == "maximum":
+                raise ValueError("Falta el sello del índice")
+        if msg and (
+            settings.get("owner") != str(msg.chat_id)
+            or (msg.raw_text and msg.raw_text != "TGVault · " + settings["index_id"])
+        ):
             raise ValueError("El índice no corresponde a esta cuenta o mensaje")
-        date = msg.edit_date or msg.date
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             pending = Path(tmp) / "master.key"
             pending.write_bytes(key)
@@ -175,14 +258,46 @@ def install_index(root, db, plain, key, msg, digest):
                 db.execute("DELETE FROM main.td_map")
                 db.execute("DELETE FROM main.FSitems")
                 for table in TABLES:
+                    if table in ("td_keys", "td_formats") and not settings.get("mode"):
+                        continue
                     db.execute(f"INSERT INTO main.{table} SELECT * FROM saved.{table}")
-                for name in ("owner", "index_id", "pins", "recipient"):
+                if not settings.get("mode"):
+                    migrate_formats(db)
+                for name in SETTINGS:
                     if name in settings:
                         set_meta(db, name, settings[name])
-                set_meta(db, "index_message", msg.id)
-                set_meta(db, "index_time", int(date.timestamp()))
+                if msg and msg.id:
+                    date = msg.edit_date or msg.date
+                    set_meta(db, "index_message", msg.id)
+                    set_meta(db, "index_time", int(date.timestamp()))
                 set_meta(db, "index_restore", digest)
                 set_meta(db, "index_digest", sha(plain))
-                pending.replace(root / "master.key")
+                set_meta(db, "index_mode", meta(db, "mode", "inherited"))
+                if (
+                    db.execute("PRAGMA main.foreign_key_check").fetchone()
+                    or db.execute("""SELECT 1 FROM td_objects o LEFT JOIN td_formats f USING(key)
+                   LEFT JOIN td_private p USING(key) WHERE f.mode IS NULL OR f.mode NOT IN ('standard','enhanced','maximum','inherited','import')
+                   OR (f.mode IN ('enhanced','maximum') AND p.context IS NULL)
+                   OR (f.mode IN ('standard','import') AND p.context IS NOT NULL)""").fetchone()
+                ):
+                    raise ValueError("Índice incompleto")
+                if db.execute(
+                    """SELECT 1 FROM td_formats f LEFT JOIN td_keys k USING(generation)
+                    WHERE f.mode='inherited' AND (f.generation IS NULL OR (f.generation<>? AND k.wrapped IS NULL))
+                    UNION ALL SELECT 1 FROM td_parts p LEFT JOIN td_formats f USING(key)
+                    WHERE p.local IS NOT NULL OR f.mode IS NULL OR (f.mode='import')<>p.legacy""",
+                    (meta(db, "generation", ""),),
+                ).fetchone():
+                    raise ValueError("Faltan bloques o claves de servidor")
+                for generation, wrapped in db.execute(
+                    "SELECT generation,wrapped FROM td_keys"
+                ):
+                    AESGCM(key).decrypt(
+                        wrapped[:12],
+                        wrapped[12:],
+                        b"TGVault/key/" + generation.encode(),
+                    )
+                db.execute("DELETE FROM td_meta WHERE name='restore_pending'")
+                pending.replace(master_path(root, db))
     finally:
         db.execute("DETACH saved")

@@ -25,7 +25,8 @@ from .catalog import (
     unique,
 )
 from .gateway import sha
-from .privacy import CONTEXT, OVERHEAD, context
+from .privacy import CONTEXT, context
+from .privacy import overhead as frame_size
 
 
 def flags(*bits):
@@ -184,6 +185,22 @@ def describe(
     attrs = json.loads(row["attrs"] or "{}")
     if not row["IsFolder"]:
         attrs["thumb:disabled"] = ""
+        attrs["tgv:mode"] = row["mode"] or "unknown"
+        protection = {
+            "standard": "Estándar",
+            "enhanced": "Aumentada",
+            "maximum": "Máxima",
+            "import": "T-Drive",
+            "inherited": "Heredado",
+        }.get(row["mode"], "Desconocido")
+        if row["context"]:
+            attrs["tgv:recipient"] = row["context"].split(".")[2]
+            if row["mode"] == "inherited":
+                protection = "Privado anterior"
+            protection += " · " + attrs["tgv:recipient"][:8]
+        else:
+            attrs.pop("tgv:recipient", None)
+        attrs["tag:" + protection] = "#199DE3"
     if row["old_name"]:
         parent = row["old_parent"]
         if originals is not None:
@@ -366,7 +383,11 @@ def create_session(db, body, recipient="", *, client=None, receiving=()):
                 db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
                 db.execute("DELETE FROM td_uploads WHERE id=?", (uid,))
         if not resume:
-            uid = context(size, recipient) if recipient else str(uuid.uuid4())
+            uid = (
+                context(size, recipient, meta(db, "mode"))
+                if recipient
+                else str(uuid.uuid4())
+            )
             db.execute(
                 "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
                 (uid, "data/" + uuid.uuid4().hex),
@@ -413,7 +434,9 @@ async def upload(gw, uid, index, body, sealed=False):
     size = row["size"]
     if bool(private) != sealed or (private and private[2] != meta(db, "recipient", "")):
         raise ValueError("Comprueba la clave de cifrado en Preferencias")
-    overhead = OVERHEAD if private else 0
+    if private and uid.startswith("v2.") != (meta(db, "mode") == "enhanced"):
+        raise ValueError("El modo de seguridad ha cambiado")
+    overhead = frame_size(uid) if private else 0
     count = max(1, (size + BLOCK - 1) // BLOCK)
     if (
         not 0 <= index < count

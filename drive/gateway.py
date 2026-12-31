@@ -14,6 +14,8 @@ from contextlib import aclosing, contextmanager
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .catalog import meta, set_meta
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -61,6 +63,13 @@ def stage_reader(file, cipher, plain, start, end):
     file.seek(0)
 
 
+def master_path(root, db):
+    generation = meta(db, "generation", "")
+    if generation and not re.fullmatch("[a-f0-9]{32}", generation):
+        raise ValueError("Generación de clave incorrecta")
+    return root / (f"master.{generation}.key" if generation else "master.key")
+
+
 class Gateway:
     max_readers = 32
 
@@ -69,6 +78,8 @@ class Gateway:
         self.remote = remote
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
+        self.policy_lock = asyncio.Lock()
+        self.editing = 0
         self.load_key()
         self.slots = asyncio.Semaphore(2)
         self.readers = 0
@@ -77,7 +88,45 @@ class Gateway:
         self.expiry = None
 
     def load_key(self):
-        self.cipher = AESGCM((self.spool.parent / "master.key").read_bytes())
+        self.cipher = AESGCM(master_path(self.spool.parent, self.db).read_bytes())
+        self.keys = {meta(self.db, "generation", ""): self.cipher}
+        for generation, wrapped in self.db.execute(
+            "SELECT generation,wrapped FROM td_keys"
+        ):
+            self.keys[generation] = AESGCM(
+                self.cipher.decrypt(
+                    wrapped[:12], wrapped[12:], b"TGVault/key/" + generation.encode()
+                )
+            )
+
+    def rotate(self, generation, key):
+        root = self.spool.parent
+        previous = master_path(root, self.db).read_bytes()
+        current = meta(self.db, "generation", "")
+        cipher = AESGCM(key)
+        for old, wrapped in self.db.execute(
+            "SELECT generation,wrapped FROM td_keys"
+        ).fetchall() + [(current, None)]:
+            if not self.db.execute(
+                "SELECT 1 FROM td_formats WHERE generation=? LIMIT 1", (old,)
+            ).fetchone():
+                continue
+            aad = b"TGVault/key/" + old.encode()
+            raw = (
+                previous
+                if wrapped is None
+                else self.cipher.decrypt(wrapped[:12], wrapped[12:], aad)
+            )
+            nonce = os.urandom(12)
+            self.db.execute(
+                "INSERT OR REPLACE INTO td_keys VALUES(?,?)",
+                (old, nonce + cipher.encrypt(nonce, raw, aad)),
+            )
+        self.db.execute(
+            "DELETE FROM td_keys WHERE generation NOT IN (SELECT generation FROM td_formats WHERE generation IS NOT NULL)"
+        )
+        set_meta(self.db, "generation", generation)
+        write_block(master_path(root, self.db), key)
 
     @contextmanager
     def receiving_block(self, uid):
@@ -114,8 +163,12 @@ class Gateway:
 
     async def put(self, key, uid, num, body):
         digest = sha(body)
-        nonce = os.urandom(12)
-        payload = nonce + self.cipher.encrypt(nonce, body, f"{key}/{num}".encode())
+        mode = meta(self.db, "mode", "inherited")
+        if mode == "inherited":
+            nonce = os.urandom(12)
+            payload = nonce + self.cipher.encrypt(nonce, body, f"{key}/{num}".encode())
+        else:
+            payload = body
         local = uuid.uuid4().hex
         try:
             await asyncio.to_thread(write_block, self.spool / local, payload)
@@ -149,6 +202,9 @@ class Gateway:
             "INSERT INTO td_objects VALUES(?,?,?,unixepoch())",
             (key, sum(p["size"] for p in parts), etag),
         )
+        mode = meta(self.db, "mode", "inherited")
+        generation = meta(self.db, "generation", "") if mode == "inherited" else None
+        self.db.execute("INSERT INTO td_formats VALUES(?,?,?)", (key, mode, generation))
         self.db.executemany(
             "INSERT INTO td_parts(key,num,size,digest,local) VALUES(?,?,?,?,?)",
             [(key, p["num"], p["size"], p["digest"], p["local"]) for p in parts],
@@ -172,7 +228,16 @@ class Gateway:
 
     def decrypt(self, part, payload):
         aad = f"{part['key']}/{part['num']}".encode()
-        plain = self.cipher.decrypt(payload[:12], payload[12:], aad)
+        fmt = self.db.execute(
+            "SELECT mode,generation FROM td_formats WHERE key=?", (part["key"],)
+        ).fetchone()
+        if not fmt or fmt[0] not in ("inherited", "standard", "enhanced", "maximum"):
+            raise ValueError("Formato de bloque desconocido")
+        plain = (
+            self.keys[fmt[1]].decrypt(payload[:12], payload[12:], aad)
+            if fmt[0] == "inherited"
+            else payload
+        )
         if len(plain) != part["size"] or sha(plain) != part["digest"]:
             raise ValueError("Bloque dañado")
         return plain

@@ -198,7 +198,7 @@ async def main():
         "--confirm", action="store_true", required=True
     )
     args = parser.parse_args()
-    if args.action == "init" and bool(args.restore_index) != bool(args.master_key):
+    if args.action == "init" and args.master_key and not args.restore_index:
         parser.error("Usa --restore-index y --master-key juntos")
     home = Path(os.getenv("TD_HOME", "state")).resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -264,11 +264,22 @@ async def main():
                     "Los archivos privados anteriores siguen necesitando su clave original."
                 )
                 with db:
-                    db.execute("DELETE FROM td_staging WHERE upload LIKE 'v1.%'")
-                    db.execute("DELETE FROM td_uploads WHERE id LIKE 'v1.%'")
+                    db.execute(
+                        "DELETE FROM td_staging WHERE upload LIKE 'v1.%' OR upload LIKE 'v2.%'"
+                    )
+                    db.execute(
+                        "DELETE FROM td_uploads WHERE id LIKE 'v1.%' OR id LIKE 'v2.%'"
+                    )
                     set_meta(db, "recipient", "")
+                    set_meta(db, "mode", "inherited")
+                    set_meta(db, "index_sync", 0)
+                    set_meta(db, "reset_pending", 1)
+                    db.execute("DELETE FROM td_sessions")
+                    db.execute(
+                        "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest')"
+                    )
                 print(
-                    "Subidas privadas incompletas canceladas. Abre Preferencias en cada navegador antes de volver a subir archivos."
+                    "Subidas privadas incompletas canceladas. Cifrado heredado activo. Configura la recuperación en Preferencias para volver a sincronizar."
                 )
                 return
             if args.action in ("serve", "start"):

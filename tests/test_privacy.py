@@ -1,3 +1,4 @@
+import hmac
 import os
 import secrets
 from contextlib import closing
@@ -5,10 +6,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import ClientSession, CookieJar
+from cryptography.hazmat.primitives import hpke
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from drive import backup
 from drive.catalog import open_db
-from drive.privacy import OVERHEAD
+from drive.gateway import sha
+from drive.privacy import OVERHEAD, key_proof
 from drive.telegram import upload_one
 from drive.tgvault import running, setup
 
@@ -97,7 +103,7 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
                     return await response.json()
 
             privacy = site + "/api/ui/privacy"
-            headers = {"X-TGV-Preference": "1"}
+            headers = {"X-TGV-Preference": "1", "Origin": site}
             assert (await client.get(privacy, headers=headers)).status == 401
             session = await api(
                 "POST", "session/token", json={"email": email, "password": password}
@@ -118,21 +124,76 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
             assert (
                 await client.put(privacy, headers=headers, json={"index_sync": "0"})
             ).status == 400
-            recipient = secrets.token_hex(32)
+            kem = MLKEM768PrivateKey.generate()
+            curve = X25519PrivateKey.generate()
+            private = hpke.MLKEM768X25519PrivateKey(kem, curve)
+            suite = hpke.Suite(
+                hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM
+            )
+            public = (
+                kem.public_key().public_bytes_raw()
+                + curve.public_key().public_bytes_raw()
+            )
+            recipient = sha(public)
+            signer = Ed25519PrivateKey.generate()
+            writer = signer.public_key().public_bytes_raw().hex()
 
             async def setting(old, new):
-                async with client.put(
-                    privacy, headers=headers, json={"previous": old, "recipient": new}
-                ) as res:
-                    return res.status
+                challenge = await client.post(
+                    privacy + "/challenge",
+                    headers=headers,
+                    json={
+                        "action": "activate",
+                        "mode": "maximum" if new else "standard",
+                        "current": public.hex() if old else "",
+                        "public": public.hex() if new else "",
+                        "signer": writer,
+                        "password": password,
+                    },
+                )
+                if challenge.status != 200:
+                    return challenge.status
+                proof = await challenge.json()
+                name = "current" if old else "next"
+                message = (name + "/" + proof["challenge"]).encode()
+                secret = suite.decrypt(bytes.fromhex(proof[name]), private, message)
+                reply = {
+                    "ticket": proof["ticket"],
+                    name: hmac.digest(secret, message, "sha256").hex(),
+                }
+                if old:
+                    reply["master"] = key_proof(
+                        (root / "master.key").read_bytes(), proof["challenge"].encode()
+                    )
+                return (
+                    await client.post(privacy + "/finish", headers=headers, json=reply)
+                ).status
+
+            def signed(plan, body):
+                msg = f"TGVault/frame/{plan}/0/{len(body)}/{sha(body)}".encode()
+                return {
+                    "X-TGV-Signer": writer,
+                    "X-TGV-Signature": signer.sign(msg).hex(),
+                    "X-TGV-Sealed": "1",
+                }
 
             assert await setting("", recipient) == 200
-            assert await setting("", recipient) == 409
+            assert await setting("", recipient) == 403
+            assert (
+                await client.put(
+                    privacy,
+                    headers=headers,
+                    json={"previous": recipient, "recipient": ""},
+                )
+            ).status == 403
             uri = "cloudreve://my/private.bin"
             args = {"uri": uri, "size": 21}
             assert (await api("PUT", "file/upload", json=args))["code"] == 400
             info = await api(
-                "PUT", "file/upload", json=args, headers={"X-TGV-Key": recipient}
+                "PUT",
+                "file/upload",
+                json=args,
+                headers={"X-TGV-Key": recipient, "X-TGV-Signer": writer},
             )
             token = info["data"]["session_id"]
             assert token.startswith(f"v1.21.{recipient}.")
@@ -140,16 +201,25 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
             part = "file/upload/" + token + "/0"
             frame = os.urandom(21 + OVERHEAD)
             sealed = {"X-TGV-Sealed": "1"}
-            assert (await api("POST", part, data=frame))["code"] == 400
-            assert (await api("POST", part, data=frame[:-1], headers=sealed))[
+            assert (
+                await client.post(site + "/api/v4/" + part, data=frame)
+            ).status == 403
+            assert (
+                await client.post(site + "/api/v4/" + part, data=frame, headers=sealed)
+            ).status == 403
+            assert (
+                await api(
+                    "POST", part, data=frame[:-1], headers=signed(token, frame[:-1])
+                )
+            )["code"] == 400
+            assert (await api("POST", part, data=frame, headers=signed(token, frame)))[
                 "code"
-            ] == 400
-            assert (await api("POST", part, data=frame, headers=sealed))["code"] == 0
+            ] == 0
             assert (await api("GET", "user/capacity"))["data"]["used"] == 21
             remote.send.return_value = (1, 99)
             assert await upload_one(gw)
             remote.download.return_value = remote.send.call_args.args[0]
-            assert remote.download.return_value != frame
+            assert remote.download.return_value == frame
             assert await setting(recipient, "") == 200
             info = await api("POST", "file/url", json={"uris": [uri], "download": True})
             url = info["data"]["urls"][0]["url"]
@@ -181,9 +251,10 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
                 )
 
             plan = (await edit({"X-TGV-Plan": "4"}))["data"]
-            assert (await edit({"X-TGV-Context": plan}, os.urandom(4 + OVERHEAD)))[
-                "code"
-            ] == 0
+            edited = os.urandom(4 + OVERHEAD)
+            assert (
+                await edit({"X-TGV-Context": plan, **signed(plan, edited)}, edited)
+            )["code"] == 0
             assert db.execute("SELECT context FROM td_private").fetchone()[0] == plan
             assert (await api("GET", "user/capacity"))["data"]["used"] == 4
             await api("DELETE", "file", json={"uris": [uri], "skip_soft_delete": True})

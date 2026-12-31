@@ -137,7 +137,7 @@ async def recover_index(root, db, client, owner):
     while True:
         answer = (
             await prompt(
-                "Ruta de master.key, NUEVA para empezar de cero o Intro para cancelar > "
+                "Ruta de master.key, WEB para recuperar en Preferencias, NUEVA para empezar de cero o Intro para cancelar > "
             )
         ).strip()
         if answer == "NUEVA":
@@ -145,6 +145,30 @@ async def recover_index(root, db, client, owner):
         if not answer:
             raise TelegramInputError("Restauración cancelada")
         try:
+            if answer == "WEB":
+                payload = await client.download_media(msg, file=bytes)
+                if (
+                    not payload
+                    or len(payload) != msg.document.size
+                    or not empty_index(db)
+                ):
+                    raise TelegramInputError("No se pudo preparar la restauración")
+                (root / "restore.tgv").write_bytes(payload)
+                with db:
+                    set_meta(
+                        db,
+                        "restore_pending",
+                        json.dumps(
+                            [
+                                msg.id,
+                                msg.raw_text,
+                                int((msg.edit_date or msg.date).timestamp()),
+                                sha(payload),
+                            ]
+                        ),
+                    )
+                print("Abre Ajustes → Preferencias para recuperar el índice.")
+                return
             path = Path(answer.strip("\"'")).expanduser()
             key = await read_master_key(path)
         except OSError:
@@ -239,7 +263,7 @@ async def connect(root, db, action, qr=False):
                 ).strip().lower() != "s":
                     await client.log_out()
                     raise TelegramInputError("Vinculación cancelada")
-            elif empty_index(db):
+            elif empty_index(db) and not meta(db, "restore_pending"):
                 await recover_index(root, db, client, me.id)
         bind(db, me.id)
         yield Telegram(client, me.id, db)
@@ -253,6 +277,15 @@ async def connect(root, db, action, qr=False):
         ) from None
     finally:
         await client.disconnect()
+
+
+def meta_for_part(db, part):
+    row = db.execute(
+        "SELECT mode FROM td_formats WHERE key=?", (part["key"],)
+    ).fetchone()
+    if not row:
+        raise ValueError("Formato desconocido")
+    return row[0]
 
 
 class Telegram:
@@ -348,7 +381,8 @@ class Telegram:
         elif (
             not msg.document
             or msg.document.id != part["document"]
-            or msg.document.size != part["size"] + 28
+            or msg.document.size
+            != part["size"] + (28 if meta_for_part(self.db, part) == "inherited" else 0)
         ):
             raise OSError("El documento de Telegram ha cambiado")
         return msg
@@ -415,6 +449,14 @@ async def upload_one(gw):
     try:
         payload = await asyncio.to_thread(path.read_bytes)
         gw.decrypt(part, payload)
+        # En Estándar el índice basta para representar un archivo vacío.
+        if not payload:
+            with db:
+                db.execute(
+                    "UPDATE td_parts SET local=NULL WHERE local=?", (part["local"],)
+                )
+            path.unlink(missing_ok=True)
+            return True
         message, document = await gw.remote.send(payload, part["local"])
     except Exception as exc:
         delay = min(3600, 15 * 2 ** min(8, part["attempts"]))
@@ -448,6 +490,12 @@ async def upload_one(gw):
 
 
 async def sync_index(gw):
+    async with gw.policy_lock:
+        if not meta(gw.db, "restore_pending"):
+            await save_snapshot(gw)
+
+
+async def save_snapshot(gw):
     db = gw.db
     if (
         meta(db, "index_sync", "1") != "1"
@@ -469,6 +517,7 @@ async def sync_index(gw):
         with db:
             set_meta(db, "index_message", message)
             set_meta(db, "index_digest", digest)
+            set_meta(db, "index_mode", meta(db, "mode", "inherited"))
             set_meta(db, "index_time", int(time.time()))
             db.execute(
                 "DELETE FROM td_meta WHERE name IN ('index_restore','index_error')"
