@@ -44,7 +44,7 @@ async def login(tmp_path, monkeypatch):
             chat_id=42,
             id=123,
             file=SimpleNamespace(name=DB_NAME + ".tgv"),
-            raw_text="TGVault · " + marker,
+            raw_text="TGVault \xb7 " + marker,
             document=SimpleNamespace(size=len(payload)),
             date=datetime.now(UTC),
             edit_date=None,
@@ -199,7 +199,7 @@ async def test_login_without_restore(login, scenario):
         if scenario == "wrong_account":
             client.get_me.return_value.id = msg.chat_id = 43
         if scenario == "wrong_marker":
-            msg.raw_text = "TGVault · " + secrets.token_hex(16)
+            msg.raw_text = "TGVault - " + secrets.token_hex(16)
         if scenario.startswith("wrong"):
             with pytest.raises(telegram.TelegramInputError, match="no corresponde"):
                 async with telegram.connect(root, db, "login"):
@@ -233,9 +233,9 @@ async def test_saved_index(tmp_path):
         copies.append(file.getvalue())
         return msg
 
-    async def edit(peer, message, *, file, **kwargs):
+    async def edit(peer, message, *, text, file, **kwargs):
         assert message == msg.id
-        return await send(peer, file, caption=msg.raw_text)
+        return await send(peer, file, caption=text)
 
     client.send_file.side_effect = send
     client.edit_message.side_effect = edit
@@ -249,6 +249,8 @@ async def test_saved_index(tmp_path):
             folder = create(db, "0", "Prueba")
         await sync_index(gw)
         assert len(copies) == 1
+        assert msg.raw_text == "TGVault - " + meta(db, "index_id")
+        msg.raw_text = "TGVault \xb7 " + meta(db, "index_id")
         assert b"SQLite format" not in copies[0]
         archive = tmp_path / "index.tgv"
         archive.write_bytes(copies[0])
@@ -285,6 +287,7 @@ async def test_saved_index(tmp_path):
         client.send_file.assert_awaited_once()
         client.edit_message.assert_awaited_once()
         assert len(copies) == 2
+        assert msg.raw_text == "TGVault - " + meta(db, "index_id")
         caption = msg.raw_text
         msg.raw_text = "Otro documento"
         with db:

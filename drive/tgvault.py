@@ -1,4 +1,4 @@
-"""Serve Cloudreve's original frontend and implement its API for TGVault."""
+"""Serve the TGVault web interface and API."""
 
 import asyncio
 import base64
@@ -36,6 +36,7 @@ from .backup import (
 from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
+    LEGACY_SCHEME,
     child,
     configure,
     copy_index,
@@ -62,7 +63,7 @@ from .files import (
 from .gateway import Gateway, master_path, sha
 from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
 
-DESCRIPTION = "TGVault es un proyecto independiente. Usa la API de Telegram para guardar tus archivos."
+DESCRIPTION = "Tus archivos en Telegram"
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 DESIGN = WEB.parents[2] / "Design"
 HOME_ROUTES = (
@@ -87,7 +88,7 @@ BRAND = {
 
 
 def theme(dark):
-    """Cloudreve site theme options. Leave layout and controls to the client."""
+    """Site theme options. Leave layout and controls to the client."""
     background = "#171A1F" if dark else "#FFFFFF"
     return {
         "typography": {"fontFamily": "Helvetica, Arial, sans-serif"},
@@ -240,7 +241,7 @@ class UI:
             "siteName": "TGVault",
             "siteDes": DESCRIPTION,
             "siteScript": SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
-            + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}"></script>',
+            + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}" data-session="{LEGACY_SCHEME}_session"></script>',
             "pwa_small_icon": "/brand/favicon.ico",
             "pwa_medium_icon": "/brand/192.png",
         }.items():
@@ -645,7 +646,6 @@ class UI:
                     "themes": THEMES,
                     "default_theme": "tgvault",
                     "custom_html": {
-                        "headless_footer": "<small>Proyecto independiente · Usa la API de Telegram</small>",
                         "sidebar_bottom": "<tgvault-sidebar hidden></tgvault-sidebar>",
                     },
                     "register_enabled": False,
@@ -760,7 +760,7 @@ class UI:
             used = db.execute(
                 "SELECT coalesce(sum(coalesce(p.size,o.size)),0) FROM td_objects o LEFT JOIN td_private p USING(key)"
             ).fetchone()[0]
-            # Cloudreve expects a numeric denominator. It is not a quota.
+            # The client expects a numeric denominator. It is not a quota.
             return {"total": 2**60, "used": used}
         if op == "GET user/setting":
             return {

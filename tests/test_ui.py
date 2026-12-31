@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 import pytest
 from aiohttp import ClientSession
 
-from drive.catalog import create, meta, node, open_db, set_meta
+from drive.catalog import LEGACY_SCHEME, create, meta, node, open_db, set_meta
 from drive.files import change, client_scheme, describe, listing, resolve, uri_for
 from drive.gateway import Gateway
 from drive.tgvault import WEB, credentials, running, setup
@@ -41,7 +41,7 @@ def test_original_distribution():
     )
     with zipfile.ZipFile(WEB) as ui:
         assert json.loads(ui.read("version.json")) == {
-            "name": "cloudreve-frontend",
+            "name": f"{LEGACY_SCHEME}-frontend",
             "version": "4.20.0",
         }
 
@@ -51,7 +51,7 @@ def test_bookmarks_survive_upgrade(tmp_path):
         {"name": "Música", "uri": "tgvault://my/M%C3%BAsica?category=audio"},
         {"name": "Papelera", "uri": "telegramdrive://trash/"},
         {"name": "Web", "uri": "https://my/example"},
-        {"name": "Local", "uri": "cloudreve://my/Local"},
+        {"name": "Local", "uri": f"{LEGACY_SCHEME}://my/Local"},
     ]
     with closing(open_db(tmp_path)) as db, db:
         set_meta(db, "pins", json.dumps(pins))
@@ -72,7 +72,7 @@ async def test_default_scheme(tmp_path):
         assert listing(db, {})["parent"]["path"] == "tgvault://my/"
 
 
-@pytest.mark.parametrize("scheme", ["tgvault", "telegramdrive", "cloudreve"])
+@pytest.mark.parametrize("scheme", ["tgvault", "telegramdrive", LEGACY_SCHEME])
 @pytest.mark.asyncio
 async def test_cached_explorer_tree_and_trash(tmp_path, scheme):
     await setup(tmp_path, "test@example.org", secrets.token_hex(18), "http://localhost")
@@ -154,7 +154,7 @@ async def test_rotate_and_logout(tmp_path, monkeypatch, unused_tcp_port):
             token = login["data"]["token"]
             c.headers["Authorization"] = "Bearer " + token["access_token"]
             assert (await request("GET", "user/me"))["code"] == 0
-            uri = "cloudreve://my/video"
+            uri = "tgvault://my/video"
             await request("POST", "file/create", json={"type": "file", "uri": uri})
             links = await request("POST", "file/url", json={"uris": [uri]})
             link = urljoin(site, links["data"]["urls"][0]["url"])
@@ -189,18 +189,18 @@ async def test_folders_search_restore_and_copy(tmp_path):
     with closing(open_db(root)) as db:
         gw = Gateway(root, db, None)
         folder = create(db, "0", "Música y fotos")
-        uri = "cloudreve://my/M%C3%BAsica%20y%20fotos"
+        uri = "tgvault://my/M%C3%BAsica%20y%20fotos"
         assert resolve(db, uri) == folder["Id"]
         create(db, "0", "Copia")
         await gw.put("data/sample", None, 1, b"test")
         create(db, folder["Id"], "Tema.mp3", "data/sample", 4)
-        audio = listing(db, {"uri": "cloudreve://my/?category=audio"})["files"][0]
+        audio = listing(db, {"uri": "tgvault://my/?category=audio"})["files"][0]
         assert audio["name"] == "Tema.mp3"
         assert "thumb:disabled" in audio["metadata"]
         change(
             gw,
             "POST file/move",
-            {"uris": [uri], "dst": "cloudreve://my/Copia", "copy": True},
+            {"uris": [uri], "dst": "tgvault://my/Copia", "copy": True},
         )
         change(gw, "DELETE file", {"uris": [uri]})
         assert resolve(db, uri.replace("my/", "trash/")) == folder["Id"]
@@ -219,7 +219,7 @@ async def test_existing_index_keeps_renames(tmp_path):
         db.execute("DELETE FROM td_meta WHERE name='password'")
         db.execute("UPDATE FSitems SET Name='Nuevo nombre',ParentId='-1' WHERE Id='1'")
         credentials(db, "new@example.org", secrets.token_hex(20), "http://localhost")
-        assert resolve(db, "cloudreve://my/Nuevo%20nombre") == "1"
+        assert resolve(db, "tgvault://my/Nuevo%20nombre") == "1"
 
 
 def test_session_upgrade(tmp_path):

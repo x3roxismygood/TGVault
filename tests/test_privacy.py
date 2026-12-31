@@ -186,7 +186,7 @@ async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_
                     json={"previous": recipient, "recipient": ""},
                 )
             ).status == 403
-            uri = "cloudreve://my/private.bin"
+            uri = "tgvault://my/private.bin"
             args = {"uri": uri, "size": 21}
             assert (await api("PUT", "file/upload", json=args))["code"] == 400
             info = await api(

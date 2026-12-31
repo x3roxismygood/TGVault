@@ -1,7 +1,6 @@
 import asyncio
 import io
 import json
-import re
 import secrets
 import sqlite3
 import sys
@@ -12,7 +11,14 @@ from pathlib import Path
 import qrcode
 from telethon import TelegramClient, errors, types
 
-from .backup import decrypt_index, empty_index, install_index, read_master_key, snapshot
+from .backup import (
+    decrypt_index,
+    empty_index,
+    index_marker,
+    install_index,
+    read_master_key,
+    snapshot,
+)
 from .catalog import DB_NAME, meta, set_meta, sync
 from .console import prompt
 from .gateway import sha
@@ -111,14 +117,14 @@ async def recover_index(root, db, client, owner):
         if msg.chat_id == owner
         and msg.document
         and msg.file.name == DB_NAME + ".tgv"
-        and re.fullmatch(r"TGVault · [0-9a-f]{32}", msg.raw_text or "")
+        and index_marker(msg.raw_text)
     ]
     if not copies:
         return
     print("Bases de datos de TGVault en Mensajes guardados")
     for i, msg in enumerate(copies, 1):
         date = (msg.edit_date or msg.date).astimezone()
-        print(f"{i}. {date:%d/%m/%Y %H:%M} · mensaje {msg.id}")
+        print(f"{i}. {date:%d/%m/%Y %H:%M} - mensaje {msg.id}")
     choice = 1
     if len(copies) > 1:
         answer = (
@@ -323,7 +329,7 @@ class Telegram:
     async def save_index(self, payload):
         async with self.transfer():
             marker = meta(self.db, "index_id")
-            caption = "TGVault · " + marker
+            caption = "TGVault - " + marker
             message = meta(self.db, "index_message")
             name = DB_NAME + ".tgv"
             if message:
@@ -343,7 +349,7 @@ class Telegram:
             if msg:
                 if (
                     msg.chat_id != self.owner
-                    or msg.raw_text != caption
+                    or index_marker(msg.raw_text) != marker
                     or not msg.document
                     or msg.file.name != name
                 ):

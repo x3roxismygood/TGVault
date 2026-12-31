@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from .catalog import BLOCK, meta, set_meta
 from .gateway import master_path, sha, write_block
 
-# X-Wing ciphertext, AES-GCM IV and tag. One complete frame per Cloudreve part.
+# X-Wing ciphertext, AES-GCM IV and tag. One complete frame per upload part.
 OVERHEAD = 1120 + 12 + 16
 SAFE = web.RequestKey("safe", bool)
 HTTPS = web.RequestKey("https", bool)

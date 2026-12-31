@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 from drive.backup import decrypt_key
-from drive.catalog import create, meta, open_db, set_meta
+from drive.catalog import LEGACY_SCHEME, create, meta, open_db, set_meta
 from drive.gateway import Gateway, master_path
 from drive.telegram import bind, sync_index, upload_one
 from drive.tgvault import running, setup
@@ -80,6 +80,8 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         )
         await page.goto(url)
         await page.fill("#email", email)
+        assert not await page.get_by_text("Powered by", exact=True).count()
+        assert not await page.locator("small").count()
         await page.press("#email", "Enter")
         await page.fill("#password", password)
         assert not await page.locator(
@@ -161,7 +163,7 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await page.get_by_text(files["folderColor"], exact=True).wait_for()
         for label in (files["pin"], files["customizeIcon"]):
             assert await page.get_by_role("menuitem", name=label).is_visible()
-        scheme = "cloudreve" if mobile else "telegramdrive"
+        scheme = LEGACY_SCHEME if mobile else "telegramdrive"
         await page.goto(f"{url}/home?path={scheme}://my/Carpeta")
         await page.get_by_text("Carpeta", exact=True).first.wait_for()
         assert parse_qs(urlsplit(page.url).query)["path"] == ["tgvault://my/Carpeta"]

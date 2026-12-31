@@ -13,6 +13,7 @@ import portalocker
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
+from .browser import FRONTEND
 from .catalog import DB_NAME, meta, open_db, set_meta, sync
 from .telegram import (
     AUTH_ERRORS,
@@ -33,10 +34,10 @@ def status(root):
         if meta(db, "index_sync", "1") != "1":
             print("Sincronización de la base de datos desactivada")
         elif meta(db, "index_error"):
-            print("Copia pendiente · " + meta(db, "index_error"))
+            print("Copia pendiente - " + meta(db, "index_error"))
         elif saved:
             print(
-                "Última copia de la base de datos · "
+                "Última copia de la base de datos - "
                 + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(saved)))
             )
         else:
@@ -48,14 +49,14 @@ def status(root):
         ) in db.execute("""SELECT CASE WHEN legacy THEN 'T-Drive'
             WHEN local IS NULL THEN 'Confirmados' ELSE 'En cola' END,count(*),sum(size)
             FROM td_parts GROUP BY 1"""):
-            print(f"{category} · {count} bloques · {size:,} bytes")
+            print(f"{category} - {count} bloques - {size:,} bytes")
         for error, count in db.execute(
             "SELECT error,count(*) FROM td_parts WHERE error IS NOT NULL GROUP BY error"
         ):
-            print(f"Pendientes por {error} · {count}")
+            print(f"Pendientes por {error} - {count}")
         wait = int(meta(db, "wait_until", 0)) - int(time.time())
         if wait > 0:
-            print(f"Espera de Telegram · {wait} s")
+            print(f"Espera de Telegram - {wait} s")
 
 
 async def reconnect(root, gw, start):
@@ -157,10 +158,7 @@ async def existing_server(root):
         with closing(sqlite3.connect(path, uri=True, timeout=1)) as db:
             instance = meta(db, "instance")
             if instance and data["instance_id"] == instance:
-                current = data["title"] == "TGVault" and frontend == {
-                    "name": "cloudreve-frontend",
-                    "version": "4.20.0",
-                }
+                current = data["title"] == "TGVault" and frontend == FRONTEND
                 return meta(db, "site") or address, current
     except (ClientError, TimeoutError, ValueError, KeyError, TypeError, sqlite3.Error):
         return None
@@ -168,9 +166,7 @@ async def existing_server(root):
 
 
 async def main():
-    parser = argparse.ArgumentParser(
-        description="TGVault · Proyecto independiente que usa la API de Telegram"
-    )
+    parser = argparse.ArgumentParser(description="TGVault")
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
     source = init.add_mutually_exclusive_group()

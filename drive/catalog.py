@@ -11,6 +11,7 @@ from pathlib import Path
 
 DB_NAME = "T-Drive_FileSystem.db"
 BLOCK = 32 * 1024**2
+LEGACY_SCHEME = "cloudreve"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS FSitems (
@@ -109,7 +110,9 @@ def migrate_sessions(db):
 
 def canonical_uri(uri):
     return re.sub(
-        r"^(?:cloudreve|telegramdrive)://(?=(?:my|trash)(?:[/?#]|$))", "tgvault://", uri
+        rf"^(?:{LEGACY_SCHEME}|telegramdrive)://(?=(?:my|trash)(?:[/?#]|$))",
+        "tgvault://",
+        uri,
     )
 
 

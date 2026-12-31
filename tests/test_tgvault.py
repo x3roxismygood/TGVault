@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 from aiohttp import ClientSession
 
-from drive.catalog import BLOCK, open_db, sync
+from drive.catalog import BLOCK, LEGACY_SCHEME, open_db, sync
 from drive.telegram import upload_one
 from drive.tgvault import WEB, running, setup
 
@@ -55,7 +56,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 html = await res.text()
                 assert 'media="print" onload=' not in html
                 assert res.status == 200 and "<title>TGVault</title>" in html
-                assert "TGVault es un proyecto independiente" in html
+                assert "Tus archivos en Telegram" in html
                 assert 'customElements.define("tgvault-sidebar"' in html
                 assert " / ∞" in html
                 resources = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
@@ -65,7 +66,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         p for p in resources if "/index-" in p and p.endswith(".js")
                     )
                     prefix = entry.rsplit("/", 1)[0]
-                    assert prefix != "/assets"
+                    assert prefix not in ("/assets", "/assets/tgvault-v1")
                     editor = next(
                         n
                         for n in original.namelist()
@@ -101,17 +102,25 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                             )
                             content = await resource.read()
                             if path == entry:
-                                assert b'="cloudreve://"' in expected
+                                assert f'="{LEGACY_SCHEME}://"'.encode() in expected
                                 assert b'="tgvault://"' in content
+                                assert b"Powered by" not in content
                                 assert editor[1:].encode() in content
                             if path == editor:
-                                assert b'"cloudreve:"' in expected
+                                assert f'"{LEGACY_SCHEME}:"'.encode() in expected
                                 assert b'"tgvault:"' in content
                             if path in (entry, editor):
                                 assert "immutable" in resource.headers["Cache-Control"]
-                                assert b"cloudreve:" not in content
+                                assert (LEGACY_SCHEME + ":").encode() not in content
+                            elif path == "/version.json":
+                                assert json.loads(content)["name"] == "tgvault"
+                            elif path.startswith("/locales/"):
+                                assert b"TGVault" in content
+                                assert b" - " in content
                             else:
                                 assert content == expected
+                            assert " \xb7 ".encode() not in content
+                            assert " \u2022 ".encode() not in content
             async with client.get(site + "/api/ui/refresh") as res:
                 assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
                 recovery = await res.text()
@@ -122,7 +131,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert manifest["short_name"] == manifest["name"] == "TGVault"
                 assert manifest["theme_color"] == "#171A1F"
-                assert "API de Telegram" in manifest["description"]
+                assert manifest["description"] == "Tus archivos en Telegram"
             async with client.get(site + "/api/v4/file") as res:
                 assert (await res.json())["code"] == 401
 
@@ -156,10 +165,10 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 url + "/api/v4/user", json={**creds, "email": "other@example.org"}
             ) as res:
                 assert (await res.json())["code"] != 0
-            await api("GET", "file", params={"uri": "cloudreve://my/"})
+            await api("GET", "file", params={"uri": "tgvault://my/"})
             for size in (117, BLOCK + 31):
                 usage = (await api("GET", "user/capacity"))["used"]
-                uri = "cloudreve://my/integration-" + str(size) + ".bin"
+                uri = "tgvault://my/integration-" + str(size) + ".bin"
                 body = os.urandom(size)
                 upload = await api(
                     "PUT", "file/upload", json={"uri": uri, "size": size}
@@ -217,7 +226,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     "DELETE",
                     "file",
                     json={
-                        "uris": ["cloudreve://my/" + new_name],
+                        "uris": ["tgvault://my/" + new_name],
                         "skip_soft_delete": True,
                     },
                 )

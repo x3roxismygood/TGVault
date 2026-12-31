@@ -1,6 +1,7 @@
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
 import { archiveInfo, passwordKey, passkey, recover, restore, wrapMaster, signingKey, signFrame, answer, unlock, transform } from "./keys.mjs";
 
+const sessionKey = document.currentScript.dataset.session;
 const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("tgvault-lock") : null;
 let signing, settings, timer, totp = false, epoch = 0;
 async function watchSession() {
@@ -156,9 +157,9 @@ async function policy(changes) {
   sync.checked = settings.index_sync;
   sync.disabled = false;
   const last = settings.index_time
-    ? "Última copia confirmada · " + modes[settings.index_mode] + " · " +
+    ? "Última copia confirmada - " + modes[settings.index_mode] + " - " +
       new Date(settings.index_time * 1000).toLocaleString() +
-      (settings.pending_sync ? " · Cambio pendiente de sincronizar." : "")
+      (settings.pending_sync ? " - Cambio pendiente de sincronizar." : "")
     : sync.checked ? "Primera copia pendiente." : "";
   panel.querySelector("#index-time").textContent = (sync.checked && settings.index_error) || last;
 }
@@ -330,9 +331,9 @@ function render() {
   const mode = panel.dataset.page;
   const inherited = settings.mode === "inherited";
   const state = settings.restore ? "Copia de la base de datos pendiente de restaurar" :
-    modes[settings.mode] + (id ? " · " + id.slice(0, 12) + (pair ? pair.id === active ? " · Desbloqueado" : " · Solo lectura" : " · Bloqueado") :
-      inherited ? " · El servidor cifra los archivos. Puedes conservar este modo." : "");
-  panel.querySelector("#state").textContent = settings.restore ? state : "Modo actual · " + state;
+    modes[settings.mode] + (id ? " - " + id.slice(0, 12) + (pair ? pair.id === active ? " - Desbloqueado" : " - Solo lectura" : " - Bloqueado") :
+      inherited ? " - El servidor cifra los archivos. Puedes conservar este modo." : "");
+  panel.querySelector("#state").textContent = settings.restore ? state : "Modo actual - " + state;
   panel.querySelector("#lock").hidden = !pair;
   panel.querySelector("#server-key").hidden = !settings.export || settings.restore;
   panel.querySelector("#manage").hidden = !active || pair?.id === active;
@@ -449,7 +450,7 @@ async function migrate(next, out) {
     const count = Math.max(1, Math.ceil(Number(old.split(".")[1]) / block));
     for (let i = done; i < count; i++) {
       out.textContent = "Migrando archivo " + (file + 1) + " de " + plan.files.length +
-        " · Bloque " + (i + 1) + " de " + count;
+        " - Bloque " + (i + 1) + " de " + count;
       const headers = { "X-TGV-Preference": "1", "X-TGV-Migration": plan.id,
         "X-TGV-Context": token, "X-TGV-Signer": signer, "X-TGV-Block": String(i) };
       const send = async (body) => {
@@ -566,10 +567,10 @@ function account(node) {
       if (action === "password") {
         lock();
         channel?.postMessage("lock");
-        const state = JSON.parse(localStorage.getItem("cloudreve_session"));
+        const state = JSON.parse(localStorage.getItem(sessionKey));
         if (state?.sessions?.owner) {
           state.sessions.owner.token = result.token;
-          localStorage.setItem("cloudreve_session", JSON.stringify(state));
+          localStorage.setItem(sessionKey, JSON.stringify(state));
         }
         location.reload();
         return;
@@ -605,8 +606,8 @@ function sessions(node) {
   list.replaceChildren();
   for (const session of settings.sessions) {
     const row = document.createElement("p");
-    row.textContent = (session.current ? "Esta sesión" : "Sesión") + " · " +
-      (session.started ? new Date(session.started * 1000).toLocaleString() : "Anterior") + " · Última actividad " +
+    row.textContent = (session.current ? "Esta sesión" : "Sesión") + " - " +
+      (session.started ? new Date(session.started * 1000).toLocaleString() : "Anterior") + " - Última actividad " +
       (session.seen ? new Date(session.seen * 1000).toLocaleString() : "desconocida") + " ";
     if (!session.current) {
       const revoke = document.createElement("button");
@@ -849,7 +850,7 @@ const watch = new MutationObserver(() => {
     panel = undefined;
   }
   for (const badge of document.querySelectorAll("[data-rect-id] .MuiChip-label")) {
-    const id = /^(?:Máxima|Aumentada|Privado anterior) · ([a-f0-9]{8})$/.exec(badge.textContent);
+    const id = /^(?:Máxima|Aumentada|Privado anterior) - ([a-f0-9]{8})$/.exec(badge.textContent);
     if (id) badge.dataset.tgvState = pair?.id.startsWith(id[1]) ? "Abierto" : "Bloqueado";
   }
   if (

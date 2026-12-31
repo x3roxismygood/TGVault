@@ -35,10 +35,10 @@ def test_query_count_is_bounded(tmp_path, operation):
         if operation != "import":
             queries.clear()
             query = {"search": "?name=demo", "nested": "demo?name=n"}.get(operation, "")
-            rows = listing(db, {"uri": "cloudreve://my/" + query})["files"]
+            rows = listing(db, {"uri": "tgvault://my/" + query})["files"]
             paths = {r["path"] for r in rows}
             assert len(paths) == len(rows)
-            assert ("cloudreve://my/demo/demo" in paths) == (operation == "search")
+            assert ("tgvault://my/demo/demo" in paths) == (operation == "search")
         assert len(queries) < 10
 
 
@@ -75,8 +75,9 @@ async def test_zip_read_off_loop(tmp_path, monkeypatch):
             return read(name)
 
         monkeypatch.setattr(z, "read", checked)
-        req = SimpleNamespace(match_info={"name": "version.json"})
-        assert (await ui.static(req)).body == read("version.json")
+        name = next(n for n in z.namelist() if n.endswith(".css"))
+        req = SimpleNamespace(match_info={"name": name})
+        assert (await ui.static(req)).body == read(name)
 
 
 def test_trash_batches_original_folders(tmp_path):
@@ -90,17 +91,17 @@ def test_trash_batches_original_folders(tmp_path):
         for i in range(30):
             parent = create(db, "0", f"D{i}")["Id"]
             create(db, parent, f"x{i}")
-            removed.append(f"cloudreve://my/D{i}/x{i}")
+            removed.append(f"tgvault://my/D{i}/x{i}")
         change(gw, "DELETE file", {"uris": removed})
-        change(gw, "DELETE file", {"uris": ["cloudreve://my/D1"]})
+        change(gw, "DELETE file", {"uris": ["tgvault://my/D1"]})
         change(
-            gw, "DELETE file", {"uris": ["cloudreve://my/D2"], "skip_soft_delete": True}
+            gw, "DELETE file", {"uris": ["tgvault://my/D2"], "skip_soft_delete": True}
         )
         queries = []
         db.set_trace_callback(queries.append)
-        rows = listing(db, {"uri": "cloudreve://trash/"})["files"]
+        rows = listing(db, {"uri": "tgvault://trash/"})["files"]
         restore = {r["name"]: r["metadata"]["sys:restore_uri"] for r in rows}
         assert restore["x0"] == removed[0]
-        assert restore["x1"] == "cloudreve://my/x1"
-        assert restore["x2"] == "cloudreve://my/x2"
+        assert restore["x1"] == "tgvault://my/x1"
+        assert restore["x2"] == "tgvault://my/x2"
         assert len(queries) < 10

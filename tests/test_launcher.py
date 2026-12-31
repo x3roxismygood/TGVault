@@ -125,7 +125,7 @@ async def test_privacy_reset_needs_confirmation_and_exclusive_lock(
         set_meta(db, "recipient", "a" * 64)
         db.execute("INSERT INTO td_objects VALUES('old',0,'etag',0)")
         db.execute("INSERT INTO td_private VALUES('old','context',0)")
-        create_session(db, {"uri": "cloudreve://my/x", "size": 1}, "a" * 64)
+        create_session(db, {"uri": "tgvault://my/x", "size": 1}, "a" * 64)
     monkeypatch.setattr(cli.sys, "argv", ["drive", "privacy-reset"])
     with pytest.raises(SystemExit):
         await cli.main()
@@ -190,7 +190,7 @@ async def test_offline_queue_starts_before_connect(
         assert calls == ([] if paused else ["serve"])
         db = gw.db
         with db:
-            uid = create_session(db, {"uri": "cloudreve://my/local", "size": 1})[
+            uid = create_session(db, {"uri": "tgvault://my/local", "size": 1})[
                 "session_id"
             ]
             await upload(gw, uid, 0, b"x")

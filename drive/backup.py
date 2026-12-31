@@ -31,6 +31,12 @@ PREFIXES = {
 }
 
 
+def index_marker(caption):
+    # Las copias anteriores usaban un punto medio en el mismo mensaje.
+    match = re.fullmatch(r"TGVault [-\xb7] ([0-9a-f]{32})", caption or "")
+    return match[1] if match else None
+
+
 def sealed_header(archive):
     for prefix in PREFIXES.values():
         if archive.startswith(prefix):
@@ -271,7 +277,7 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
             raise ValueError("Método de recuperación incorrecto")
         if msg and (
             settings.get("owner") != str(msg.chat_id)
-            or (msg.raw_text and msg.raw_text != "TGVault · " + settings["index_id"])
+            or (msg.raw_text and index_marker(msg.raw_text) != settings["index_id"])
         ):
             raise ValueError("La base de datos no corresponde a esta cuenta o mensaje")
         with tempfile.TemporaryDirectory(dir=root) as tmp:

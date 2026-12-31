@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .catalog import (
     BLOCK,
+    LEGACY_SCHEME,
     NODES,
     ROOT,
     TRASH,
@@ -66,7 +67,7 @@ def timestamp(value):
     return datetime.fromtimestamp(value or 0, UTC).isoformat()
 
 
-URI_SCHEMES = ("tgvault", "cloudreve", "telegramdrive")
+URI_SCHEMES = ("tgvault", LEGACY_SCHEME, "telegramdrive")
 
 
 def client_scheme(uri):
@@ -197,7 +198,7 @@ def describe(
             attrs["tgv:recipient"] = row["context"].split(".")[2]
             if row["mode"] == "inherited":
                 protection = "Privado anterior"
-            protection += " · " + attrs["tgv:recipient"][:8]
+            protection += " - " + attrs["tgv:recipient"][:8]
         else:
             attrs.pop("tgv:recipient", None)
         attrs["tag:" + protection] = "#199DE3"

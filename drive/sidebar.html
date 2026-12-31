@@ -1,6 +1,6 @@
 <style>
-  [data-tgv-state]::after { content: " · " attr(data-tgv-state); }
-  /* Cloudreve 4.20.0 groups My shares and Tasks immediately after the tree.
+  [data-tgv-state]::after { content: " - " attr(data-tgv-state); }
+  /* The explorer groups My shares and Tasks immediately after the tree.
      No Connect, remote downloads or custom pages are enabled for this account. */
   .MuiStack-root:has(tgvault-sidebar) > .MuiBox-root:has([role="tree"]) + .MuiBox-root,
   .MuiStack-root:has(tgvault-sidebar) [role="treeitem"][id$="-tgvault://shared_with_me"],
@@ -9,7 +9,7 @@
     display: none;
   }
 
-  /* Cloudreve 4.20.0 coloca Seguridad en el menú de pestañas en móvil.
+  /* La interfaz coloca Seguridad en el menú de pestañas en móvil.
      Las segundas columnas bajo el apodo son la fecha y la página pública. */
   .MuiFormControl-root:has(#password) a[href="#"],
   :is([role="tab"], #tabMore [role="menuitem"]):has(path[d^="M12 2a4 4 0 0 1 4 4v2h1.75"]),
@@ -75,7 +75,7 @@
     }
   })();
 
-  // Cloudreve mounts sidebar_bottom in both the drawer and the mobile popover.
+  // The client mounts sidebar_bottom in both the drawer and the mobile popover.
   customElements.define("tgvault-sidebar", class extends HTMLElement {
     connectedCallback() {
       const panel = this.closest(".MuiStack-root");

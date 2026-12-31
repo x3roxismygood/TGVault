@@ -7,7 +7,7 @@ from drive.catalog import configure, create, open_db, set_meta
 from drive.gateway import Gateway
 from drive.privacy import OVERHEAD
 
-URI = "cloudreve://my/P"
+URI = "tgvault://my/P"
 BODY = {"uri": URI + "/x", "size": 1}
 
 

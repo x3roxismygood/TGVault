@@ -1,24 +1,51 @@
 """Compatibility for saved links and browsers with an older offline frontend."""
 
+import json
+import re
+
 from aiohttp import web
+
+from .catalog import LEGACY_SCHEME
+
+FRONTEND = {"name": "tgvault", "version": "4.20.0"}
 
 # El módulo principal también se importa desde otros módulos. Todos deben
 # compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
-ASSET_PREFIX = "assets/tgvault-v1/"
+ASSET_PREFIX = "assets/tgvault-v2/"
 
 
 def read_asset(assets, name):
+    if name == "version.json":
+        return json.dumps(FRONTEND).encode()
     content = assets.read(name)
+    if name.endswith((".js", ".mjs", ".json")):
+        content = content.replace(" \xb7 ".encode(), b" - ").replace(
+            " \u2022 ".encode(), b" - "
+        )
+        content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
-        content = content.replace(b"cloudreve:", b"tgvault:")
+        if b'children:"Powered by"' in content:
+            # El pie de acceso es un componente separado del HTML configurable.
+            content = re.sub(
+                rb'return [^;]{1,120}component:"a",marginBottom:2,href:[^;]{1,500}'
+                rb'children:"Powered by"[^;]{1,200}\]\}\)\}\)',
+                b"return null",
+                content,
+                count=1,
+            )
+        content = content.replace(LEGACY_SCHEME.encode() + b":", b"tgvault:")
+        content = content.replace(
+            b"Invalid " + LEGACY_SCHEME.encode() + b" uri",
+            "Ruta de TGVault no válida".encode(),
+        )
         content = content.replace(b'"assets/', b'"' + ASSET_PREFIX.encode())
     return content
 
 
-# Cloudreve lee las carpetas ancladas antes de consultar la cuenta al servidor.
+# La interfaz lee las carpetas ancladas antes de consultar la cuenta al servidor.
 LINK_UPGRADE = r"""<script>
 (() => {
-  const legacy = /^(cloudreve|telegramdrive):(?=\/\/(my|trash)([/?#]|$))/;
+  const legacy = /^({legacy}|telegramdrive):(?=\/\/(my|trash)([/?#]|$))/;
   const url = new URL(location.href);
   const path = url.searchParams.get("path");
   if (path && legacy.test(path)) {
@@ -26,14 +53,14 @@ LINK_UPGRADE = r"""<script>
     history.replaceState(history.state, "", url);
   }
 
-  const key = "cloudreve_session";
+  const key = "{legacy}_session";
   const state = JSON.parse(localStorage.getItem(key));
   const pins = state?.sessions?.owner?.user?.pined?.filter(pin => legacy.test(pin.uri));
   if (!pins?.length) return;
   for (const pin of pins) pin.uri = pin.uri.replace(legacy, "tgvault:");
   localStorage.setItem(key, JSON.stringify(state));
 })();
-</script>"""
+</script>""".replace("{legacy}", LEGACY_SCHEME)
 
 
 async def refresh_ui(request):

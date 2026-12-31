@@ -6,8 +6,8 @@ from drive.catalog import ROOT, configure, create, node, open_db
 from drive.files import change, resolve
 from drive.gateway import Gateway
 
-HOME = "cloudreve://my/"
-BIN = "cloudreve://trash/"
+HOME = "tgvault://my/"
+BIN = "tgvault://trash/"
 
 
 @pytest.fixture
