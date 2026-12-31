@@ -182,6 +182,8 @@ def describe(
     row = known[item] if known is not None else node(db, item)
     uri = uri_for(db, item, scheme, known=known, paths=paths)
     attrs = json.loads(row["attrs"] or "{}")
+    if not row["IsFolder"]:
+        attrs["thumb:disabled"] = ""
     if row["old_name"]:
         parent = row["old_parent"]
         if originals is not None:

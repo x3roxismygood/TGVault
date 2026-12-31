@@ -8,6 +8,29 @@
     display: none;
   }
 
+  /* Cloudreve 4.20.0 coloca Seguridad en el menú de pestañas en móvil.
+     Las segundas columnas bajo el apodo son la fecha y la página pública. */
+  .MuiFormControl-root:has(#password) a[href="#"],
+  :is([role="tab"], #tabMore [role="menuitem"]):has(path[d^="M12 2a4 4 0 0 1 4 4v2h1.75"]),
+  .MuiPopover-root :is(button, [role="menuitem"]):has(path[d^="M10.55 2.532a2.25"]),
+  .MuiContainer-root .MuiGrid2-grid-md-6:has(input[accept="image/*"]),
+  .MuiContainer-root .MuiGrid2-grid-md-12:has(input[type="text"]:disabled),
+  .MuiGrid2-grid-md-12:has(input[maxlength="255"]) ~ .MuiGrid2-container > :nth-child(2),
+  .MuiContainer-root .MuiGrid2-container:has(> .MuiGrid2-grid-md-8 input[type="checkbox"]),
+  #viewOption .MuiBox-root:has([value="grid"]) + .MuiCollapse-root {
+    display: none;
+  }
+
+  .MuiContainer-root .MuiGrid2-direction-xs-row-reverse:has(input[accept="image/*"]) {
+    flex-direction: row;
+  }
+
+  /* Con los permisos de TGVault, Más solo ofrece restablecer miniaturas. */
+  [role="menuitem"]:has(path[d^="M16.5 2a5.5 5.5 0 0 0-5.348"]),
+  [role="menuitem"]:has(path[d^="M12 6.5a5.5 5.5 0 1 0-11"]) {
+    display: none;
+  }
+
   /* The client updates theme-color on manual theme changes too. Match the
      Add icon so Empty trash, which shares this slot, keeps its own style. */
   html:has(meta[name="theme-color"][content="#F4F5F7" i]) header
@@ -21,6 +44,35 @@
   }
 </style>
 <script>
+  (() => {
+    const homeRoutes = new Set({homeRoutes});
+    const replace = history.replaceState.bind(history);
+    function redirect() {
+      const path = location.pathname.toLowerCase().replace(/\/+$/, "");
+      if (homeRoutes.has(path)) {
+        replace(history.state, "", "/home");
+      } else if (path === "/settings" && new URLSearchParams(location.search).get("tab") === "security") {
+        replace(history.state, "", "/settings");
+      } else {
+        return false;
+      }
+      return true;
+    }
+
+    // Workbox y el enrutador pueden cambiar de página sin pasar por el servidor.
+    redirect();
+    window.addEventListener("popstate", redirect);
+    for (const method of ["pushState", "replaceState"]) {
+      const original = history[method].bind(history);
+      history[method] = (...args) => {
+        original(...args);
+        if (redirect()) {
+          queueMicrotask(() => window.dispatchEvent(new PopStateEvent("popstate", {state: history.state})));
+        }
+      };
+    }
+  })();
+
   // Cloudreve mounts sidebar_bottom in both the drawer and the mobile popover.
   customElements.define("tgvault-sidebar", class extends HTMLElement {
     connectedCallback() {

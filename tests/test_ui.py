@@ -89,6 +89,36 @@ async def test_cached_explorer_tree_and_trash(tmp_path, scheme):
 
 
 @pytest.mark.asyncio
+async def test_ui_routes_and_avatar(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
+    await setup(tmp_path, "user@example.org", secrets.token_hex(18), site)
+    root = tmp_path / "instance"
+    with closing(open_db(root)) as db:
+        async with running(root, db, None), ClientSession(site) as client:
+            for path in (
+                "/shares",
+                "/downloads/",
+                "/tasks?type=all",
+                "/connect",
+                "/session/signup",
+                "/session/reset",
+                "/profile/owner",
+            ):
+                async with client.get(path, allow_redirects=False) as res:
+                    assert res.status == 302, path
+                    assert res.headers["Location"] == "/home"
+            async with client.get("/settings?tab=security") as res:
+                assert res.url.path_qs == "/settings"
+            async with client.get("/settings?tab=preference") as res:
+                assert not res.history
+            async with client.get("/api/v4/user/avatar/owner?nocache=1") as res:
+                assert res.status == 200
+                assert res.content_type == "image/png"
+                assert (await res.read()).startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
 async def test_rotate_and_logout(tmp_path, monkeypatch, unused_tcp_port):
     site = f"http://127.0.0.1:{unused_tcp_port}"
     monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
@@ -154,10 +184,9 @@ async def test_folders_search_restore_and_copy(tmp_path):
         create(db, "0", "Copia")
         await gw.put("data/sample", None, 1, b"test")
         create(db, folder["Id"], "Tema.mp3", "data/sample", 4)
-        assert (
-            listing(db, {"uri": "cloudreve://my/?category=audio"})["files"][0]["name"]
-            == "Tema.mp3"
-        )
+        audio = listing(db, {"uri": "cloudreve://my/?category=audio"})["files"][0]
+        assert audio["name"] == "Tema.mp3"
+        assert "thumb:disabled" in audio["metadata"]
         change(
             gw,
             "POST file/move",

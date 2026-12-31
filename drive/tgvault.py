@@ -54,6 +54,15 @@ from .privacy import OVERHEAD, Preferences, context, protected, validate
 DESCRIPTION = "TGVault es un proyecto independiente. Usa la API de Telegram para guardar tus archivos."
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 DESIGN = WEB.parents[2] / "Design"
+HOME_ROUTES = (
+    "/shares",
+    "/downloads",
+    "/tasks",
+    "/connect",
+    "/session/signup",
+    "/session/reset",
+    "/profile/owner",
+)
 SIDEBAR = Path(__file__).with_name("sidebar.html").read_text(encoding="utf-8")
 CLIENT = Path(__file__).with_name("vault.js").read_bytes()
 WORKER = Path(__file__).with_name("vault-worker.js").read_bytes()
@@ -185,7 +194,7 @@ class UI:
             "siteName": "TGVault",
             "siteDes": DESCRIPTION,
             "siteScript": LINK_UPGRADE
-            + SIDEBAR
+            + SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
             + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}"></script>',
             "pwa_small_icon": "/brand/favicon.ico",
             "pwa_medium_icon": "/brand/192.png",
@@ -296,6 +305,8 @@ class UI:
     async def api(self, req):
         path = req.match_info["path"]
         op = f"{req.method} {path}"
+        if path == "user/avatar/owner" and req.method in ("GET", "HEAD"):
+            return web.FileResponse(DESIGN / BRAND["brand/192.png"])
         key = req.headers.get("Authorization", "")
         access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
         auth = self.db.execute(
@@ -670,6 +681,11 @@ class UI:
         if name not in self.assets.NameToInfo:
             if name.startswith(("assets/", "static/", "locales/", "api/", "brand/")):
                 raise web.HTTPNotFound()
+            path = req.path.rstrip("/").lower()
+            if path in HOME_ROUTES:
+                raise web.HTTPFound("/home")
+            if path == "/settings" and req.query.get("tab") == "security":
+                raise web.HTTPFound("/settings")
             name = "index.html"
         if name == "index.html":
             content = self.index
