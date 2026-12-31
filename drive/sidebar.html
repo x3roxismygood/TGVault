@@ -9,22 +9,16 @@
     display: none;
   }
 
-  /* La interfaz coloca Seguridad en el menú de pestañas en móvil.
-     Las segundas columnas bajo el apodo son la fecha y la página pública. */
+  /* Bajo el apodo hay dos filas con UID, fecha, grupo y página pública. */
   .MuiFormControl-root:has(#password) a[href="#"],
   :is([role="tab"], #tabMore [role="menuitem"]):has(path[d^="M12 2a4 4 0 0 1 4 4v2h1.75"]),
   .MuiPopover-root :is(button, [role="menuitem"]):has(path[d^="M10.55 2.532a2.25"]),
-  .MuiContainer-root .MuiGrid2-grid-md-6:has(input[accept="image/*"]),
   .MuiContainer-root .MuiGrid2-grid-md-12:has(input[type="text"]:disabled),
-  .MuiGrid2-grid-md-12:has(input[maxlength="255"]) ~ .MuiGrid2-container > :nth-child(2),
+  .MuiGrid2-grid-md-12:has(input[maxlength="255"]) ~ .MuiGrid2-container,
   .MuiContainer-root .MuiGrid2-container:has(button[value="dark"]) + .MuiGrid2-container,
   .MuiContainer-root .MuiGrid2-container:has(> .MuiGrid2-grid-md-8 input[type="checkbox"]),
   #viewOption .MuiBox-root:has([value="grid"]) + .MuiCollapse-root {
     display: none;
-  }
-
-  .MuiContainer-root .MuiGrid2-direction-xs-row-reverse:has(input[accept="image/*"]) {
-    flex-direction: row;
   }
 
   /* Con los permisos de TGVault, Más solo ofrece restablecer miniaturas. */

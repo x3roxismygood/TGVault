@@ -18,6 +18,7 @@ from .catalog import (
     migrate_formats,
     open_db,
     set_meta,
+    upgrade_mode,
 )
 from .console import prompt
 from .gateway import master_path, sha
@@ -76,7 +77,10 @@ TABLES = (
 )
 
 
-def snapshot(root, cipher, previous):
+SQLITE = b"SQLite format 3\0"
+
+
+def snapshot(root, previous):
     # Una base nueva evita copiar sesiones y restos de filas borradas.
     with closing(sqlite3.connect(":memory:", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -91,6 +95,8 @@ def snapshot(root, cipher, previous):
             ).fetchone():
                 return
             for table in TABLES:
+                if table == "td_retired":
+                    continue
                 # El orden de las columnas puede variar en índices de T-Drive.
                 source = {
                     r[1].lower() for r in db.execute(f"PRAGMA src.table_info({table})")
@@ -110,22 +116,38 @@ def snapshot(root, cipher, previous):
             )
         mode = meta(db, "mode")
         method = meta(db, "key_method")
-        if mode == "maximum" or (mode == "enhanced" and method == "password"):
-            public = bytes.fromhex(meta(db, "public"))
-            if sha(public) != meta(db, "recipient"):
-                raise ValueError("Huella de la base de datos incorrecta")
-            header = PREFIXES.get(method, SEALED) + bytes.fromhex(
-                meta(db, "index_id") + meta(db, "recipient")
+        legacy = db.execute(
+            "SELECT 1 FROM td_formats WHERE mode='inherited' LIMIT 1"
+        ).fetchone()
+        if mode == "standard":
+            if legacy or meta(db, "recipient"):
+                raise ValueError(
+                    "Hay archivos de una versión anterior. Elige Aumentada o Máxima para respaldarlos."
+                )
+            db.execute("DELETE FROM td_keys")
+            db.execute(
+                "DELETE FROM td_meta WHERE name IN ('public','generation','export_locked')"
             )
-            master = master_path(root, db).read_bytes()
         plain = db.serialize()
-    digest = sha(plain)
-    if digest == previous:
-        return
-    if mode == "maximum" or (mode == "enhanced" and method == "password"):
-        return digest, header + seal(public, master + plain, header)
-    nonce = os.urandom(12)
-    return digest, HEADER + nonce + cipher.encrypt(nonce, plain, HEADER)
+        digest = sha(plain)
+        if digest == previous:
+            return
+        if mode == "standard":
+            return digest, plain
+        if mode == "enhanced" and not method:
+            # Compatibilidad con cuentas que aún usan el archivo de recuperación anterior.
+            cipher = AESGCM(master_path(root, db).read_bytes())
+            nonce = os.urandom(12)
+            return digest, HEADER + nonce + cipher.encrypt(nonce, plain, HEADER)
+        public = bytes.fromhex(meta(db, "public", ""))
+        if len(public) != 1216 or sha(public) != meta(db, "recipient"):
+            raise ValueError("Abre tu clave en Preferencias para proteger la copia")
+        header = PREFIXES.get(method, SEALED) + bytes.fromhex(
+            meta(db, "index_id") + meta(db, "recipient")
+        )
+        if legacy:
+            plain = master_path(root, db).read_bytes() + plain
+        return digest, header + seal(public, plain, header)
 
 
 def decrypt_index(payload, key):
@@ -156,7 +178,7 @@ def encrypt_key(key, passphrase):
 def decrypt_key(payload, passphrase):
     start = len(KEY_HEADER)
     if len(payload) != KEY_SIZE or not payload.startswith(KEY_HEADER):
-        raise ValueError("Archivo master.key no válido")
+        raise ValueError("Archivo de recuperación no válido")
     salt = payload[start : start + 16]
     nonce = payload[start + 16 : start + 28]
     try:
@@ -164,21 +186,23 @@ def decrypt_key(payload, passphrase):
             nonce, payload[start + 28 :], KEY_HEADER
         )
     except InvalidTag:
-        raise ValueError("Contraseña incorrecta o archivo master.key dañado") from None
+        raise ValueError(
+            "Contraseña incorrecta o archivo de recuperación dañado"
+        ) from None
 
 
 async def read_master_key(path):
     if not path.is_file():
-        raise OSError("Selecciona el archivo master.key")
+        raise OSError("Selecciona la clave de recuperación")
     with path.open("rb") as file:
         payload = file.read(KEY_SIZE + 1)
     if len(payload) == 32 and not payload.startswith(KEY_HEADER):
         return payload
     if len(payload) != KEY_SIZE or not payload.startswith(KEY_HEADER):
-        raise OSError("Archivo master.key no válido")
+        raise OSError("Archivo de recuperación no válido")
     while True:
         phrase = await prompt(
-            "Contraseña de recuperación de master.key (Intro para cancelar) > ",
+            "Contraseña de recuperación (Intro para cancelar) > ",
             secret=True,
         )
         if not phrase:
@@ -189,10 +213,15 @@ async def read_master_key(path):
             print(exc)
 
 
-async def restore_index(root, archive, master_key):
-    key = await read_master_key(master_key)
+async def restore_index(root, archive, master_key=None):
     payload = archive.read_bytes()
-    plain = decrypt_index(payload, key)
+    if payload.startswith(SQLITE):
+        if master_key:
+            raise ValueError("Esta copia no requiere clave")
+        key, plain = None, payload
+    else:
+        key = await read_master_key(master_key)
+        plain = decrypt_index(payload, key)
     if (root / DB_NAME).exists():
         raise ValueError("Ya existe la base de datos de destino")
     with closing(open_db(root)) as db:
@@ -233,6 +262,19 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
     db.execute("ATTACH ':memory:' AS saved")
     try:
         db.deserialize(plain, name="saved")
+        if key is None:
+            # En Estándar la copia no está autenticada. Solo admitimos las tablas del catálogo.
+            with closing(sqlite3.connect(":memory:")) as schema:
+                schema.executescript(SCHEMA)
+                sql = "SELECT name,sql FROM {}.sqlite_schema WHERE type='table'"
+                if dict(db.execute(sql.format("saved"))) != dict(
+                    schema.execute(sql.format("main"))
+                ):
+                    raise ValueError("Esquema de copia incorrecto")
+            if db.execute(
+                "SELECT 1 FROM saved.td_retired UNION ALL SELECT 1 FROM saved.td_keys LIMIT 1"
+            ).fetchone():
+                raise ValueError("La copia contiene operaciones o claves locales")
         if db.execute("PRAGMA saved.quick_check").fetchone()[0] != "ok":
             raise ValueError("La base de datos de la copia no es válida")
         if db.execute(
@@ -252,6 +294,17 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
             or not settings.get("owner", "").isdecimal()
         ):
             raise ValueError("Identificador de base de datos incorrecto")
+        if (
+            key is None
+            and not sealed
+            and (
+                settings.get("mode") != "standard"
+                or settings.get("recipient")
+                or settings.get("public")
+                or settings.get("generation")
+            )
+        ):
+            raise ValueError("La copia no es del modo Estándar")
         method = settings.get("key_method", "")
         if method and (
             method not in PREFIXES
@@ -282,7 +335,8 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
             raise ValueError("La base de datos no corresponde a esta cuenta o mensaje")
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             pending = Path(tmp) / "master.key"
-            pending.write_bytes(key)
+            if key is not None:
+                pending.write_bytes(key)
             with db:
                 db.execute("DELETE FROM main.td_map")
                 db.execute("DELETE FROM main.FSitems")
@@ -327,6 +381,20 @@ def install_index(root, db, plain, key, msg, digest, *, sealed=None):
                         b"TGVault/key/" + generation.encode(),
                     )
                 db.execute("DELETE FROM td_meta WHERE name='restore_pending'")
-                pending.replace(master_path(root, db))
+                if (
+                    key is None
+                    and db.execute(
+                        "SELECT 1 FROM td_formats WHERE mode='inherited' LIMIT 1"
+                    ).fetchone()
+                ):
+                    raise ValueError("Falta la clave de la copia anterior")
+                if key is not None and (
+                    db.execute(
+                        "SELECT 1 FROM td_formats WHERE mode='inherited' LIMIT 1"
+                    ).fetchone()
+                    or (settings.get("mode") == "enhanced" and not method)
+                ):
+                    pending.replace(master_path(root, db))
+                upgrade_mode(db)
     finally:
         db.execute("DETACH saved")

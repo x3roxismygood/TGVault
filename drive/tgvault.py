@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
@@ -24,11 +25,12 @@ from urllib.parse import quote, urlsplit
 
 from aiohttp import web
 from cryptography.exceptions import InvalidTag
+from PIL import Image
 
 from .account import factor, verify_factor
 from .backup import (
+    SQLITE,
     decrypt_index,
-    encrypt_key,
     install_index,
     restore_index,
     sealed_header,
@@ -60,7 +62,7 @@ from .files import (
     timestamp,
     upload,
 )
-from .gateway import Gateway, master_path, sha
+from .gateway import Gateway, sha
 from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
 
 DESCRIPTION = "Tus archivos en Telegram"
@@ -121,14 +123,13 @@ def derive(password, salt):
     ).hex()
 
 
-def credentials(db, email, password, site):
-    if (
-        not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)
-        or not 12 <= len(password) <= 256
-    ):
+def credentials(db, username, password, site):
+    if not re.fullmatch(r"[\w.+-]{1,64}", username):
         raise ValueError(
-            "Indica un correo válido y una contraseña de 12 a 256 caracteres"
+            "El usuario admite hasta 64 letras, números, puntos, guiones y signos +"
         )
+    if not 12 <= len(password) <= 256:
+        raise ValueError("Usa una contraseña de 12 a 256 caracteres")
     u = urlsplit(site)
     if (
         u.scheme not in ("http", "https")
@@ -156,28 +157,30 @@ def credentials(db, email, password, site):
             db.execute("UPDATE FSitems SET ParentId='0' WHERE Id='1' AND ParentId='-1'")
         set_meta(db, "salt", salt)
         set_meta(db, "password", derive(password, salt))
-        set_meta(db, "email", email.casefold())
+        set_meta(db, "username", username.casefold())
         set_meta(db, "site", site.rstrip("/"))
         set_meta(db, "instance", secrets.token_hex(16))
         db.execute("DELETE FROM td_sessions")
 
 
 async def setup(
-    home, email, password, site, source=None, *, restore=None, master_key=None
+    home, username, password, site, source=None, *, restore=None, master_key=None
 ):
     if (home / "instance").exists():
         raise ValueError("Ya existe una instancia. Se ha conservado")
     with tempfile.TemporaryDirectory(dir=home) as tmp:
         root = Path(tmp) / "init"
         root.mkdir()
-        if restore and master_key:
+        direct = bool(restore and master_key)
+        if restore and not direct:
+            with restore.open("rb") as f:
+                direct = f.read(len(SQLITE)) == SQLITE
+        if direct:
             restored = await restore_index(root, restore, master_key)
-        else:
-            if source:
-                copy_index(source, root)
-            (root / "master.key").write_bytes(secrets.token_bytes(32))
+        elif source:
+            copy_index(source, root)
         with closing(open_db(root)) as db:
-            if restore and master_key:
+            if direct:
                 if (
                     not meta(db, "owner")
                     or not meta(db, "index_id")
@@ -187,14 +190,14 @@ async def setup(
                 set_meta(db, "index_restore", restored)
             else:
                 configure(db, site)
-                set_meta(db, "mode", "inherited" if source else "standard")
-            if restore and not master_key:
+                set_meta(db, "mode", "standard")
+            if restore and not direct:
                 payload = restore.read_bytes()
                 (root / "restore.tgv").write_bytes(payload)
                 set_meta(
                     db, "restore_pending", json.dumps([None, None, 0, sha(payload)])
                 )
-            credentials(db, email, password, site)
+            credentials(db, username, password, site)
         root.rename(home / "instance")
 
 
@@ -208,11 +211,19 @@ def private(obj):
     return web.json_response(obj, headers={"Cache-Control": "private, no-store"})
 
 
-async def send_private(req, obj):
-    res = private(obj)
-    await res.prepare(req)
-    await res.write_eof()
-    return res
+def profile_photo(body):
+    try:
+        with Image.open(io.BytesIO(body), formats=["PNG"]) as image:
+            if max(image.size) > 4096 or image.width != image.height:
+                raise ValueError("Recorta una foto cuadrada de hasta 4096 píxeles")
+            image.thumbnail((400, 400))
+            photo = image.convert("RGBA")
+            photo.info.clear()
+            out = io.BytesIO()
+            photo.save(out, format="PNG")
+            return out.getvalue()
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("La foto no es válida") from exc
 
 
 class UI:
@@ -289,11 +300,11 @@ class UI:
             response.headers.setdefault("Content-Security-Policy", self.policy)
 
     def user(self):
-        email = meta(self.db, "email")
+        username = meta(self.db, "username")
         return {
             "id": "owner",
-            "email": email,
-            "nickname": meta(self.db, "nick", email.split("@")[0]),
+            "username": username,
+            "nickname": meta(self.db, "nick", username),
             "status": "active",
             "created_at": timestamp(1),
             "language": meta(self.db, "language", "es-ES"),
@@ -307,7 +318,19 @@ class UI:
             "disable_view_sync": True,
         }
 
-    def session(self, previous=None):
+    def avatar_cookie(self, response, sid, secure):
+        # El navegador solicita las imágenes sin la cabecera Authorization.
+        response.set_cookie(
+            "tgv_avatar",
+            sha(("avatar/" + sid).encode()),
+            path="/api/v4/user/avatar/owner",
+            httponly=True,
+            secure=secure,
+            samesite="Strict",
+            max_age=604800,
+        )
+
+    def session(self, previous=None, *, sid=None):
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         now = int(time.time())
         with self.db:
@@ -318,12 +341,11 @@ class UI:
                 now + 1800,
                 now + 604800,
             )
-            if previous is None:
+            if sid is not None:
                 self.db.execute(
                     "INSERT INTO td_sessions(access,refresh,deadline,expires) VALUES(?,?,?,?)",
                     values,
                 )
-                sid = uuid.uuid4().hex
                 self.db.execute(
                     "INSERT INTO td_session_ids(access,sid) VALUES(?,?)",
                     (values[0], sid),
@@ -355,7 +377,7 @@ class UI:
                 pass
         return peer
 
-    async def check_password(self, req, email, password, code=""):
+    async def check_password(self, req, username, password, code=""):
         async with self.login_lock:
             now = time.monotonic()
             ip = self.login_ip(req)
@@ -370,7 +392,7 @@ class UI:
             candidate = await asyncio.to_thread(derive, password, meta(self.db, "salt"))
             if (
                 not hmac.compare_digest(candidate, meta(self.db, "password"))
-                or email.casefold() != meta(self.db, "email")
+                or username.strip().casefold() != meta(self.db, "username")
                 or not verify_factor(self.gw, code)
             ):
                 failures.append(now)
@@ -450,8 +472,8 @@ class UI:
         if len(payload) < 48 or not payload.startswith(b"TGVault restore\n"):
             raise web.HTTPBadRequest()
         payload = payload[16:]
-        key = payload[:32]
         sealed = sealed_header(archive)
+        key = None if sealed and payload.startswith(SQLITE) else payload[:32]
         msg = SimpleNamespace(
             chat_id=meta(db, "owner"),
             raw_text=caption,
@@ -464,7 +486,10 @@ class UI:
             if not meta(db, "restore_pending"):
                 raise web.HTTPConflict()
             try:
-                plain = payload[32:] if sealed else decrypt_index(archive, key)
+                if sealed:
+                    plain = payload if key is None else payload[32:]
+                else:
+                    plain = decrypt_index(archive, key)
                 install_index(root, db, plain, key, msg, digest, sealed=sealed)
                 self.gw.load_key()
             except (InvalidTag, ValueError, TypeError, KeyError, sqlite3.Error):
@@ -472,7 +497,6 @@ class UI:
                     text="Clave o base de datos incorrecta"
                 ) from None
             self.privacy.challenges.clear()
-            self.privacy.pending = None
             self.privacy.signers.clear()
             path.unlink(missing_ok=True)
         return private({})
@@ -518,12 +542,7 @@ class UI:
                 async with self.gw.policy_lock:
                     self.privacy.require_access(req)
                     reply = self.privacy.finish(self.gw, sid, data, origin)
-                    if "master" in reply:
-                        with self.db:
-                            set_meta(
-                                self.db, "preparing", self.privacy.pending["generation"]
-                            )
-                    return await send_private(req, reply)
+                    return private(reply)
             if action == "revoke":
                 if data["sid"] == sid:
                     raise web.HTTPBadRequest()
@@ -561,7 +580,6 @@ class UI:
                     self.privacy.grants.clear()
                     self.privacy.signers.clear()
                     self.privacy.challenges.clear()
-                    self.privacy.pending = None
                     self.privacy.enrollment.clear()
                     self.privacy.leases.clear()
                     token = self.session(previous)
@@ -583,57 +601,36 @@ class UI:
     async def recheck(self, req, data):
         password = data.get("password")
         return isinstance(password, str) and await self.check_password(
-            req, meta(self.db, "email"), password, data.get("code", "")
+            req, meta(self.db, "username"), password, data.get("code", "")
         )
-
-    async def download_key(self, req):
-        self.privacy.require_access(req)
-        if (
-            not req[SAFE]
-            or not req.headers.get("Origin")
-            or not self.privacy.can_export()
-        ):
-            raise web.HTTPForbidden()
-        if not req.content_length or req.content_length > 4096:
-            raise web.HTTPBadRequest()
-        try:
-            data = await req.json()
-        except ValueError:
-            raise web.HTTPBadRequest() from None
-        if not isinstance(data, dict) or not await self.recheck(req, data):
-            raise web.HTTPForbidden()
-        async with self.gw.policy_lock:
-            self.privacy.require_access(req)
-            if not self.privacy.can_export():
-                raise web.HTTPForbidden()
-            key = master_path(self.gw.spool.parent, self.db).read_bytes()
-            phrase = data.get("passphrase")
-            if not isinstance(phrase, str) or len(phrase) < 14:
-                raise web.HTTPBadRequest()
-            encrypted = await asyncio.to_thread(encrypt_key, key, phrase)
-            self.privacy.require_access(req)
-            res = web.Response(
-                body=encrypted,
-                headers={
-                    "Content-Disposition": 'attachment; filename="master.key"',
-                    "Cache-Control": "private, no-store",
-                },
-            )
-            await res.prepare(req)
-            await res.write_eof()
-            return res
 
     async def api(self, req):
         path = req.match_info["path"]
         op = f"{req.method} {path}"
-        if path == "user/avatar/owner" and req.method in ("GET", "HEAD"):
-            return web.FileResponse(DESIGN / BRAND["brand/192.png"])
         key = req.headers.get("Authorization", "")
         access = sha(key[7:].encode()) if key.startswith("Bearer ") else ""
         auth = self.db.execute(
             "SELECT sid FROM td_sessions JOIN td_session_ids USING(access) WHERE access=? AND deadline>unixepoch() AND expires>unixepoch()",
             (access,),
         ).fetchone()
+        if path == "user/avatar/owner" and req.method in ("GET", "HEAD"):
+            headers = {"Cache-Control": "private, no-store"}
+            cookie = req.cookies.get("tgv_avatar")
+            if auth or (
+                cookie
+                and any(
+                    sha(("avatar/" + sid).encode()) == cookie
+                    for (sid,) in self.db.execute(
+                        "SELECT sid FROM td_sessions JOIN td_session_ids USING(access) WHERE expires>unixepoch()"
+                    )
+                )
+            ):
+                photo = meta(self.db, "avatar")
+                if photo:
+                    return web.Response(
+                        body=photo, content_type="image/png", headers=headers
+                    )
+            return web.FileResponse(DESIGN / BRAND["brand/192.png"], headers=headers)
         try:
             if op == "GET site/ping":
                 return reply("4.20.0")
@@ -686,7 +683,10 @@ class UI:
                 if op == "POST session/token":
                     try:
                         valid = await self.check_password(
-                            req, data["email"], data["password"], data.get("code", "")
+                            req,
+                            data.get("username", ""),
+                            data["password"],
+                            data.get("code", ""),
                         )
                     except web.HTTPTooManyRequests:
                         return reply(None, 429, "Demasiados intentos. Espera un minuto")
@@ -694,11 +694,16 @@ class UI:
                         return reply(
                             None,
                             40069,
-                            "Correo, contraseña o código incorrectos"
+                            "Usuario, contraseña o código incorrectos"
                             if meta(self.db, "totp")
-                            else "Correo o contraseña incorrectos",
+                            else "Usuario o contraseña incorrectos",
                         )
-                    return reply({"user": self.user(), "token": self.session()})
+                    sid = uuid.uuid4().hex
+                    result = reply(
+                        {"user": self.user(), "token": self.session(sid=sid)}
+                    )
+                    self.avatar_cookie(result, sid, req[HTTPS])
+                    return result
                 refresh = sha(data["refresh_token"].encode())
                 if req.method == "POST":
                     token = self.session(refresh)
@@ -732,6 +737,13 @@ class UI:
                     self.gw.editing -= 1
             else:
                 result = reply(await self.files(req, op, auth[0]))
+            if op in (
+                "GET user/me",
+                "GET user/setting",
+                "GET user/capacity",
+                "PUT user/setting/avatar",
+            ):
+                self.avatar_cookie(result, auth[0], req[HTTPS])
             if op == "GET user/setting":
                 self.privacy.authorize(result, access, req.get(HTTPS, False))
             return result
@@ -756,6 +768,23 @@ class UI:
             raise web.HTTPConflict(text="Falta la clave de la cuenta")
         if op == "GET user/me" or op == "GET user/info/owner":
             return self.user()
+        if op == "PUT user/setting/avatar":
+            if req.content_length == 0:
+                with db:
+                    db.execute("DELETE FROM td_meta WHERE name='avatar'")
+                return None
+            if (
+                req.content_type != "image/png"
+                or not req.content_length
+                or req.content_length > 8 * 1024**2
+            ):
+                raise ValueError("Elige una imagen PNG de hasta 8 MiB")
+            photo = await asyncio.to_thread(profile_photo, await req.read())
+            with db:
+                db.execute(
+                    "INSERT OR REPLACE INTO td_meta VALUES('avatar',?)", (photo,)
+                )
+            return None
         if op == "GET user/capacity":
             used = db.execute(
                 "SELECT coalesce(sum(coalesce(p.size,o.size)),0) FROM td_objects o LEFT JOIN td_private p USING(key)"
@@ -1113,7 +1142,6 @@ async def running(root, db, remote):
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
-        app.router.add_post("/api/ui/privacy/master.key", ui.download_key)
         app.router.add_get("/api/ui/privacy/alive", ui.alive)
         app.router.add_post("/api/ui/privacy/{action}", ui.preferences)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)

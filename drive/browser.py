@@ -11,7 +11,7 @@ FRONTEND = {"name": "tgvault", "version": "4.20.0"}
 
 # El módulo principal también se importa desde otros módulos. Todos deben
 # compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
-ASSET_PREFIX = "assets/tgvault-v2/"
+ASSET_PREFIX = "assets/tgvault-v3/"
 
 
 def read_asset(assets, name):
@@ -24,6 +24,22 @@ def read_asset(assets, name):
         )
         content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
+        if name.startswith("assets/index-"):
+            content = content.replace(
+                b'id:"email",type:"email",name:"email"',
+                b'id:"username",type:"text",name:"username"',
+            ).replace(b'"login.email"', b'"setting.userName"')
+            content = content.replace(
+                b'"/session/prepare",{params:{email:',
+                b'"/session/prepare",{params:{username:',
+            )
+            # Icono Person de la misma versión de la interfaz.
+            content = content.replace(
+                b'icon:l.jsx(P2,{}),autoComplete:"username webauthn"',
+                b'icon:l.jsx(aSe,{}),autoComplete:"username webauthn"',
+            )
+        if name.startswith("assets/Pages-"):
+            content = content.replace(b'"setting.useGravatar"', b'"fileManager.delete"')
         if b'children:"Powered by"' in content:
             # El pie de acceso es un componente separado del HTML configurable.
             content = re.sub(

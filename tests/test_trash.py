@@ -12,7 +12,6 @@ BIN = "tgvault://trash/"
 
 @pytest.fixture
 def gw(tmp_path):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         configure(db, "http://localhost")
         create(db, ROOT, "P")

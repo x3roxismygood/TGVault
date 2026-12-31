@@ -1,4 +1,4 @@
-"""Encrypted local staging and reads from Telegram."""
+"""Local staging and reads from Telegram."""
 
 import asyncio
 import hashlib
@@ -14,7 +14,7 @@ from contextlib import aclosing, contextmanager
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .catalog import meta, set_meta
+from .catalog import meta
 
 
 def sha(data):
@@ -91,45 +91,21 @@ class Gateway:
         self.expiry = None
 
     def load_key(self):
-        self.cipher = AESGCM(master_path(self.spool.parent, self.db).read_bytes())
-        self.keys = {meta(self.db, "generation", ""): self.cipher}
+        self.keys = {}
+        if not self.db.execute(
+            "SELECT 1 FROM td_formats WHERE mode='inherited' LIMIT 1"
+        ).fetchone():
+            return
+        cipher = AESGCM(master_path(self.spool.parent, self.db).read_bytes())
+        self.keys[meta(self.db, "generation", "")] = cipher
         for generation, wrapped in self.db.execute(
             "SELECT generation,wrapped FROM td_keys"
         ):
             self.keys[generation] = AESGCM(
-                self.cipher.decrypt(
+                cipher.decrypt(
                     wrapped[:12], wrapped[12:], b"TGVault/key/" + generation.encode()
                 )
             )
-
-    def rotate(self, generation, key):
-        root = self.spool.parent
-        previous = master_path(root, self.db).read_bytes()
-        current = meta(self.db, "generation", "")
-        cipher = AESGCM(key)
-        for old, wrapped in self.db.execute(
-            "SELECT generation,wrapped FROM td_keys"
-        ).fetchall() + [(current, None)]:
-            if not self.db.execute(
-                "SELECT 1 FROM td_formats WHERE generation=? LIMIT 1", (old,)
-            ).fetchone():
-                continue
-            aad = b"TGVault/key/" + old.encode()
-            raw = (
-                previous
-                if wrapped is None
-                else self.cipher.decrypt(wrapped[:12], wrapped[12:], aad)
-            )
-            nonce = os.urandom(12)
-            self.db.execute(
-                "INSERT OR REPLACE INTO td_keys VALUES(?,?)",
-                (old, nonce + cipher.encrypt(nonce, raw, aad)),
-            )
-        self.db.execute(
-            "DELETE FROM td_keys WHERE generation NOT IN (SELECT generation FROM td_formats WHERE generation IS NOT NULL)"
-        )
-        set_meta(self.db, "generation", generation)
-        write_block(master_path(root, self.db), key)
 
     @contextmanager
     def receiving_block(self, uid):
@@ -166,15 +142,9 @@ class Gateway:
 
     async def put(self, key, uid, num, body):
         digest = sha(body)
-        mode = meta(self.db, "mode", "inherited")
-        if mode == "inherited":
-            nonce = os.urandom(12)
-            payload = nonce + self.cipher.encrypt(nonce, body, f"{key}/{num}".encode())
-        else:
-            payload = body
         local = uuid.uuid4().hex
         try:
-            await asyncio.to_thread(write_block, self.spool / local, payload)
+            await asyncio.to_thread(write_block, self.spool / local, body)
         except OSError:
             raise web.HTTPInsufficientStorage()
         part = {
@@ -205,9 +175,8 @@ class Gateway:
             "INSERT INTO td_objects VALUES(?,?,?,unixepoch())",
             (key, sum(p["size"] for p in parts), etag),
         )
-        mode = meta(self.db, "mode", "inherited")
-        generation = meta(self.db, "generation", "") if mode == "inherited" else None
-        self.db.execute("INSERT INTO td_formats VALUES(?,?,?)", (key, mode, generation))
+        mode = meta(self.db, "mode", "standard")
+        self.db.execute("INSERT INTO td_formats VALUES(?,?,NULL)", (key, mode))
         self.db.executemany(
             "INSERT INTO td_parts(key,num,size,digest,local) VALUES(?,?,?,?,?)",
             [(key, p["num"], p["size"], p["digest"], p["local"]) for p in parts],

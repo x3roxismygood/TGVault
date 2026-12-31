@@ -21,7 +21,7 @@ async def installation(tmp_path, monkeypatch, unused_tcp_port):
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: False)
     await setup(
         tmp_path,
-        "test@example.org",
+        "test",
         secrets.token_hex(18),
         f"http://127.0.0.1:{unused_tcp_port}",
     )

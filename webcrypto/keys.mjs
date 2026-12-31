@@ -221,10 +221,6 @@ export function pack(pair, generation, master, pass) {
   return protect(recovery, data, pass, true);
 }
 
-export function wrapMaster(master, pass) {
-  return protect(masterHeader, raw(master), pass, true);
-}
-
 export async function recover(copy, pass) {
   const header = copy.length === recovery.length + 140 ? recovery : masterHeader;
   if (!header.every((v, i) => copy[i] === v)) throw Error();
@@ -303,11 +299,6 @@ export async function answer(challenge, current, next) {
       reply[name] = hex(hmac(sha256, secret, message));
       secret.fill(0);
     }
-  }
-  if (next?.master) {
-    const key = hkdf(sha256, raw(next.master), undefined, text("TGVault/recovery"), 32);
-    reply.master = hex(hmac(sha256, key, text(challenge.challenge)));
-    key.fill(0);
   }
   return reply;
 }

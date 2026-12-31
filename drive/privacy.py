@@ -11,14 +11,13 @@ from dataclasses import dataclass
 
 from aiohttp import web
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes, hpke
+from cryptography.hazmat.primitives import hpke
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .catalog import BLOCK, meta, set_meta
-from .gateway import master_path, sha, write_block
+from .gateway import sha, write_block
 
 # X-Wing ciphertext, AES-GCM IV and tag. One complete frame per upload part.
 OVERHEAD = 1120 + 12 + 16
@@ -31,7 +30,7 @@ def overhead(token):
     return 60 if token.startswith("v2.") else OVERHEAD
 
 
-def context(size, recipient, mode="inherited"):
+def context(size, recipient, mode="maximum"):
     version = "v2" if mode == "enhanced" else "v1"
     return f"{version}.{size}.{recipient}.{uuid.uuid4().hex}"
 
@@ -74,11 +73,6 @@ def verify(public, signature, message):
         raise web.HTTPForbidden() from None
 
 
-def key_proof(master, challenge):
-    key = HKDF(hashes.SHA256(), 32, None, b"TGVault/recovery").derive(master)
-    return hmac.digest(key, challenge, "sha256").hex()
-
-
 @dataclass
 class Migration:
     id: str
@@ -97,7 +91,6 @@ class Preferences:
         self.db = db
         self.grants = {}
         self.challenges = {}
-        self.pending = None
         self.signers = {}
         self.plans = {}
         self.migrations = {}
@@ -159,12 +152,10 @@ class Preferences:
                 raise web.HTTPForbidden()
         return web.json_response(
             {
-                "mode": meta(self.db, "mode", "inherited"),
+                "mode": meta(self.db, "mode", "standard"),
                 "method": meta(self.db, "key_method", ""),
                 "index_id": meta(self.db, "index_id") or meta(self.db, "instance"),
-                "export": self.can_export(),
                 "totp": bool(meta(self.db, "totp")),
-                "reset": bool(meta(self.db, "reset_pending")),
                 "restore": bool(meta(self.db, "restore_pending")),
                 "sessions": [
                     dict(r)
@@ -178,7 +169,7 @@ class Preferences:
                 "recipient": meta(self.db, "recipient", ""),
                 "index_sync": meta(self.db, "index_sync", "1") == "1",
                 "index_time": int(meta(self.db, "index_time", 0)),
-                "index_mode": meta(self.db, "index_mode", "inherited"),
+                "index_mode": meta(self.db, "index_mode", "standard"),
                 "pending_sync": not bool(meta(self.db, "index_digest")),
                 "index_error": meta(self.db, "index_error", ""),
             },
@@ -205,22 +196,14 @@ class Preferences:
         self.leases[token] = sid
         return token
 
-    def can_export(self):
-        return not (
-            meta(self.db, "export_locked")
-            or meta(self.db, "mode") in ("enhanced", "maximum")
-            or (self.pending and self.pending["until"] > time.time())
-        )
-
     def challenge(self, sid, data, origin):
         db = self.db
         action = data["action"]
         mode = data["mode"]
-        if action not in ("prepare", "activate", "unlock") or mode not in (
+        if action not in ("activate", "unlock") or mode not in (
             "enhanced",
             "maximum",
             "standard",
-            "inherited",
         ):
             raise web.HTTPBadRequest()
         method = data.get("method", "")
@@ -233,15 +216,13 @@ class Preferences:
             meta(db, "index_id") or meta(db, "instance")
         ):
             raise web.HTTPConflict()
-        if action == "prepare" and method:
+        if action == "activate" and mode == "enhanced" and not method:
             raise web.HTTPBadRequest()
         current = meta(db, "recipient", "")
         public = bytes.fromhex(data.get("public", ""))
         signer = bytes.fromhex(data.get("signer", ""))
         old = bytes.fromhex(data.get("current", ""))
         if (current and sha(old) != current) or (not current and old):
-            raise web.HTTPForbidden()
-        if mode == "inherited" and action != "unlock":
             raise web.HTTPForbidden()
         if action == "unlock" and (
             not current or old != public or mode != meta(db, "mode")
@@ -253,29 +234,10 @@ class Preferences:
                 "enhanced": 1216 if method else 32,
                 "maximum": 1216,
                 "standard": 0,
-                "inherited": 1216,
             }[mode]
             or len(signer) != 32
         ):
             raise web.HTTPBadRequest()
-        if (
-            action == "prepare"
-            and mode != "enhanced"
-            and not (
-                mode == "standard"
-                and (meta(db, "mode") == "maximum" or meta(db, "reset_pending"))
-            )
-        ):
-            raise web.HTTPBadRequest()
-        if (
-            action == "activate"
-            and (
-                (mode == "enhanced" and not method)
-                or (mode == "standard" and data.get("generation"))
-            )
-            and not self.prepared(sid, public, data.get("generation"))
-        ):
-            raise web.HTTPConflict()
         now = time.time()
         self.attempts = {k: v for k, v in self.attempts.items() if v[0] > now}
         deadline, count = self.attempts.get(sid, (now + 60, 0))
@@ -301,10 +263,8 @@ class Preferences:
                 method,
                 data.get("instance"),
                 data.get("migration"),
-                data.get("fresh"),
                 sha(public),
                 signer.hex(),
-                data.get("generation"),
             ],
             separators=(",", ":"),
         )
@@ -338,21 +298,9 @@ class Preferences:
             "method": method,
             "instance": data.get("instance"),
             "migration": data.get("migration"),
-            "fresh": data.get("fresh") is True,
-            "challenge": challenge.encode(),
-            "generation": data.get("generation"),
             "origin": origin,
         }
         return reply
-
-    def prepared(self, sid, public, generation):
-        p = self.pending
-        return (
-            p
-            and p["until"] > time.time()
-            and meta(self.db, "preparing") == generation
-            and (sid, public, generation) == (p["sid"], p["public"], p["generation"])
-        )
 
     def finish(self, gw, sid, data, origin):
         proof = self.challenges.pop(data["ticket"], None)
@@ -370,27 +318,6 @@ class Preferences:
                 raise web.HTTPForbidden()
         db = self.db
         action, mode, public = proof["action"], proof["mode"], proof["public"]
-        if action == "prepare":
-            if (
-                self.pending
-                and self.pending["until"] > time.time()
-                and self.pending["sid"] != sid
-            ):
-                raise web.HTTPConflict()
-            if not meta(db, "index_id"):
-                with db:
-                    set_meta(db, "index_id", meta(db, "instance"))
-            self.pending = {
-                "sid": sid,
-                "until": time.time() + 600,
-                "public": public,
-                "generation": secrets.token_hex(16),
-                "key": secrets.token_bytes(32),
-            }
-            return {
-                "generation": self.pending["generation"],
-                "master": self.pending["key"].hex(),
-            }
         if action == "activate":
             if (
                 gw.editing
@@ -402,37 +329,10 @@ class Preferences:
                 method = proof["method"]
                 if not meta(db, "index_id"):
                     set_meta(db, "index_id", meta(db, "instance"))
-                if method == "password":
-                    if proof["instance"] != meta(db, "index_id"):
-                        raise web.HTTPConflict()
+                if method == "password" and proof["instance"] != meta(db, "index_id"):
+                    raise web.HTTPConflict()
+                if mode == "enhanced":
                     set_meta(db, "export_locked", 1)
-                elif mode == "standard" and proof["fresh"] and not proof["generation"]:
-                    # La clave exportable nueva nunca es la de la copia protegida anterior.
-                    gw.rotate(secrets.token_hex(16), secrets.token_bytes(32))
-                    db.execute("DELETE FROM td_meta WHERE name='export_locked'")
-                elif mode == "enhanced" or (mode == "standard" and proof["generation"]):
-                    if not self.prepared(sid, public, proof["generation"]):
-                        raise web.HTTPConflict()
-                    master = self.pending["key"]
-                    if not hmac.compare_digest(
-                        key_proof(master, proof["challenge"]), data.get("master", "")
-                    ):
-                        raise web.HTTPForbidden()
-                    gw.rotate(proof["generation"], master)
-                    if mode == "enhanced":
-                        set_meta(db, "export_locked", 1)
-                elif (
-                    mode == "standard"
-                    and (meta(db, "mode") == "maximum" or meta(db, "reset_pending"))
-                    and not hmac.compare_digest(
-                        key_proof(
-                            master_path(gw.spool.parent, db).read_bytes(),
-                            proof["challenge"],
-                        ),
-                        data.get("master", ""),
-                    )
-                ):
-                    raise web.HTTPForbidden()
                 if proof["migration"]:
                     self.commit_migration(gw, sid, proof)
                 set_meta(db, "key_method", method)
@@ -443,14 +343,12 @@ class Preferences:
                 db.execute(
                     "DELETE FROM td_meta WHERE name IN ('index_digest','reset_pending','preparing')"
                 )
-            gw.load_key()
             gw.clear_cache()
             self.signers.clear()
             self.challenges.clear()
             self.plans.clear()
             self.migrations.clear()
             self.leases.clear()
-            self.pending = None
         if public:
             self.signers[sid, proof["signer"].hex()] = proof["signer"]
         return {}

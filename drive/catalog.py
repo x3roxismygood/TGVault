@@ -78,9 +78,27 @@ def open_db(root):
     if meta(db, "initialized") and not meta(db, "mode"):
         with db:
             migrate_formats(db)
+    with db:
+        email = meta(db, "email")
+        if email and not meta(db, "username"):
+            set_meta(db, "username", email.partition("@")[0].casefold())
+            db.execute("DELETE FROM td_meta WHERE name='email'")
+            if meta(db, "mode") in ("standard", "inherited"):
+                db.execute("DELETE FROM td_meta WHERE name='index_digest'")
+        upgrade_mode(db)
     migrate_sessions(db)
     migrate_pins(db)
     return db
+
+
+def upgrade_mode(db):
+    if meta(db, "mode") != "inherited":
+        return
+    if db.execute("SELECT 1 FROM td_uploads LIMIT 1").fetchone():
+        raise ValueError("Termina o cancela las subidas pendientes antes de actualizar")
+    # Una clave privada anterior sigue siendo obligatoria para cambiar de modo.
+    set_meta(db, "mode", "maximum" if meta(db, "recipient") else "standard")
+    db.execute("DELETE FROM td_meta WHERE name='index_digest'")
 
 
 def migrate_formats(db):

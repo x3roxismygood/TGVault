@@ -14,7 +14,6 @@ from drive.gateway import Gateway
 @pytest.mark.asyncio
 @pytest.mark.parametrize("local", [False, True])
 async def test_paused_readers_do_not_pin_whole_blocks(local, tmp_path, monkeypatch):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         gw = Gateway(tmp_path, db, None)
         size = 2 * 1024**2
@@ -66,7 +65,6 @@ async def test_paused_readers_do_not_pin_whole_blocks(local, tmp_path, monkeypat
 
 @pytest.mark.asyncio
 async def test_download_limit_never_queues_a_new_reader(tmp_path, monkeypatch):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         gw = Gateway(tmp_path, db, None)
         await gw.put("a", None, 1, b"a")
@@ -86,7 +84,6 @@ async def test_download_limit_never_queues_a_new_reader(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_interrupted_large_range_closes_temporary_file(tmp_path):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         gw = Gateway(tmp_path, db, None)
         blob = bytes(range(256)) * 4096

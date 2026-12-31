@@ -45,7 +45,6 @@ def test_query_count_is_bounded(tmp_path, operation):
 @pytest.mark.asyncio
 async def test_ranges_reuse_only_one_verified_remote_part(tmp_path):
     with closing(open_db(tmp_path)) as db:
-        (tmp_path / "master.key").write_bytes(bytes(32))
         remote = AsyncMock()
         gw = Gateway(tmp_path, db, remote)
         for i in range(2):

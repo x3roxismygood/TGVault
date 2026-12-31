@@ -32,9 +32,9 @@ class MemoryRemote:
 async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
     site = f"http://127.0.0.1:{unused_tcp_port}"
     monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
-    email, password = "integration@example.org", secrets.token_hex(16)
+    username, password = "integration", secrets.token_hex(16)
     source = os.environ.get("TEST_INDEX")
-    await setup(tmp_path, email, password, site, Path(source) if source else None)
+    await setup(tmp_path, username, password, site, Path(source) if source else None)
     root = tmp_path / "instance"
     with closing(open_db(root)) as db:
         sync(db)
@@ -143,7 +143,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     assert data["code"] == 0, (path, data["code"], data["msg"])
                     return data.get("data")
 
-            creds = {"email": email, "password": password}
+            creds = {"username": username, "password": password}
             config = await api("GET", "site/config/basic")
             assert config["title"] == "TGVault"
             assert "<tgvault-sidebar " in config["custom_html"]["sidebar_bottom"]
@@ -162,7 +162,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
             auth = await api("POST", "session/token", json=creds)
             client.headers["Authorization"] = "Bearer " + auth["token"]["access_token"]
             async with client.post(
-                url + "/api/v4/user", json={**creds, "email": "other@example.org"}
+                url + "/api/v4/user", json={**creds, "username": "other"}
             ) as res:
                 assert (await res.json())["code"] != 0
             await api("GET", "file", params={"uri": "tgvault://my/"})

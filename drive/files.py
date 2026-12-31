@@ -192,13 +192,13 @@ def describe(
             "enhanced": "Aumentada",
             "maximum": "Máxima",
             "import": "T-Drive",
-            "inherited": "Heredado",
+            "inherited": "Cifrado anterior",
         }.get(row["mode"], "Desconocido")
         if row["context"]:
             attrs["tgv:recipient"] = row["context"].split(".")[2]
             if row["mode"] == "inherited":
                 protection = "Privado anterior"
-            protection += " - " + attrs["tgv:recipient"][:8]
+            protection += ": " + attrs["tgv:recipient"][:8]
         else:
             attrs.pop("tgv:recipient", None)
         attrs["tag:" + protection] = "#199DE3"

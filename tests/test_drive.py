@@ -1,4 +1,3 @@
-import os
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -6,7 +5,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
-from cryptography.exceptions import InvalidTag
 from telethon import errors
 
 from drive.catalog import SCHEMA, configure, meta, move, node
@@ -20,7 +18,6 @@ def db(tmp_path):
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     con.execute("PRAGMA foreign_keys=ON")
-    (tmp_path / "master.key").write_bytes(os.urandom(32))
     yield con
     con.close()
 
@@ -113,8 +110,9 @@ async def test_multipart_restart_and_corruption(db, tmp_path):
         assert await upload_one(gw)
     assert not any(gw.spool.iterdir())
     assert b"".join([x async for x in gw.chunks(key, 0, 10)]) == b"helloworld"
+    assert sorted(stored.values()) == [b"hello", b"world"]
     stored[1] = stored[2]
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ValueError, match="Bloque dañado"):
         await anext(gw.chunks(key, 0, 5))
     gw.retire(key)
     assert db.execute("SELECT count(*) FROM td_retired").fetchone()[0] == 2

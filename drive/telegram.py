@@ -12,6 +12,7 @@ import qrcode
 from telethon import TelegramClient, errors, types
 
 from .backup import (
+    SQLITE,
     decrypt_index,
     empty_index,
     index_marker,
@@ -137,13 +138,11 @@ async def recover_index(root, db, client, owner):
         choice = int(answer)
     msg = copies[choice - 1]
     payload = None
-    print(
-        "Detén la instalación anterior antes de restaurar. La clave se lee en este equipo."
-    )
+    print("Detén la instalación anterior antes de restaurar la base de datos.")
     while True:
         answer = (
             await prompt(
-                "Ruta de master.key, WEB para recuperar en Preferencias, NUEVA para empezar de cero o Intro para cancelar > "
+                "RESTAURAR para recuperar la copia, NUEVA para empezar de cero o Intro para cancelar > "
             )
         ).strip()
         if answer == "NUEVA":
@@ -151,7 +150,7 @@ async def recover_index(root, db, client, owner):
         if not answer:
             raise TelegramInputError("Restauración cancelada")
         try:
-            if answer == "WEB":
+            if answer in ("RESTAURAR", "WEB"):
                 payload = await client.download_media(msg, file=bytes)
                 if (
                     not payload
@@ -159,6 +158,9 @@ async def recover_index(root, db, client, owner):
                     or not empty_index(db)
                 ):
                     raise TelegramInputError("No se pudo preparar la restauración")
+                if payload.startswith(SQLITE):
+                    key, plain = None, payload
+                    break
                 (root / "restore.tgv").write_bytes(payload)
                 with db:
                     set_meta(
@@ -178,7 +180,9 @@ async def recover_index(root, db, client, owner):
             path = Path(answer.strip("\"'")).expanduser()
             key = await read_master_key(path)
         except OSError:
-            print("No se pudo leer master.key. Comprueba la ruta y el archivo.")
+            print(
+                "No se pudo leer la clave de recuperación. Comprueba la ruta y el archivo."
+            )
             continue
         except ValueError as exc:
             raise TelegramInputError(str(exc)) from None
@@ -516,9 +520,7 @@ async def save_snapshot(gw):
         with db:
             set_meta(db, "index_id", secrets.token_hex(16))
     sync(db)
-    copy = await asyncio.to_thread(
-        snapshot, gw.spool.parent, gw.cipher, meta(db, "index_digest")
-    )
+    copy = await asyncio.to_thread(snapshot, gw.spool.parent, meta(db, "index_digest"))
     if not copy:
         return
     digest, payload = copy
@@ -527,7 +529,7 @@ async def save_snapshot(gw):
         with db:
             set_meta(db, "index_message", message)
             set_meta(db, "index_digest", digest)
-            set_meta(db, "index_mode", meta(db, "mode", "inherited"))
+            set_meta(db, "index_mode", meta(db, "mode", "standard"))
             set_meta(db, "index_time", int(time.time()))
             db.execute(
                 "DELETE FROM td_meta WHERE name IN ('index_restore','index_error')"

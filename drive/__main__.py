@@ -34,10 +34,10 @@ def status(root):
         if meta(db, "index_sync", "1") != "1":
             print("Sincronización de la base de datos desactivada")
         elif meta(db, "index_error"):
-            print("Copia pendiente - " + meta(db, "index_error"))
+            print("Copia pendiente: " + meta(db, "index_error"))
         elif saved:
             print(
-                "Última copia de la base de datos - "
+                "Última copia de la base de datos: "
                 + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(saved)))
             )
         else:
@@ -49,14 +49,14 @@ def status(root):
         ) in db.execute("""SELECT CASE WHEN legacy THEN 'T-Drive'
             WHEN local IS NULL THEN 'Confirmados' ELSE 'En cola' END,count(*),sum(size)
             FROM td_parts GROUP BY 1"""):
-            print(f"{category} - {count} bloques - {size:,} bytes")
+            print(f"{category}: {count} bloques ({size:,} bytes)")
         for error, count in db.execute(
             "SELECT error,count(*) FROM td_parts WHERE error IS NOT NULL GROUP BY error"
         ):
-            print(f"Pendientes por {error} - {count}")
+            print(f"Pendientes por {error}: {count}")
         wait = int(meta(db, "wait_until", 0)) - int(time.time())
         if wait > 0:
-            print(f"Espera de Telegram - {wait} s")
+            print(f"Espera de Telegram: {wait} s")
 
 
 async def reconnect(root, gw, start):
@@ -172,11 +172,9 @@ async def main():
     source = init.add_mutually_exclusive_group()
     source.add_argument("--import-db", type=Path)
     source.add_argument(
-        "--restore-index", type=Path, help="Copia cifrada de Mensajes guardados"
+        "--restore-index", type=Path, help="Copia de Mensajes guardados"
     )
-    init.add_argument(
-        "--master-key", type=Path, help="master.key de la instalación original"
-    )
+    init.add_argument("--master-key", type=Path, help="Clave de una copia antigua")
     init.add_argument("--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212"))
     sub.add_parser("web-setup").add_argument(
         "--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212")
@@ -230,20 +228,20 @@ async def main():
         return
     try:
         if args.action in ("init", "web-setup"):
-            email = input("Correo del administrador de TGVault > ").strip()
+            username = input("Nombre de usuario de TGVault > ").strip()
             password = getpass.getpass("Nueva contraseña web (mínimo 12 caracteres) > ")
             if password != getpass.getpass("Repite la contraseña > "):
                 raise ValueError("Las contraseñas no coinciden")
             if args.action == "web-setup":
                 with closing(open_db(root)) as db:
-                    credentials(db, email, password, args.site)
+                    credentials(db, username, password, args.site)
                 print(
                     "Acceso web actualizado. Se han cerrado las sesiones web anteriores"
                 )
                 return
             await setup(
                 home,
-                email,
+                username,
                 password,
                 args.site,
                 args.import_db,
@@ -267,15 +265,17 @@ async def main():
                         "DELETE FROM td_uploads WHERE id LIKE 'v1.%' OR id LIKE 'v2.%'"
                     )
                     set_meta(db, "recipient", "")
-                    set_meta(db, "mode", "inherited")
+                    set_meta(db, "mode", "standard")
                     set_meta(db, "index_sync", 0)
-                    set_meta(db, "reset_pending", 1)
+                    db.execute(
+                        "DELETE FROM td_meta WHERE name IN ('reset_pending','export_locked')"
+                    )
                     db.execute("DELETE FROM td_sessions")
                     db.execute(
                         "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest','key_method')"
                     )
                 print(
-                    "Subidas privadas incompletas canceladas. Cifrado heredado activo. Configura la recuperación en Preferencias para volver a sincronizar."
+                    "Subidas privadas incompletas canceladas. Modo Estándar activo. La sincronización queda pausada hasta que la actives en Preferencias."
                 )
                 return
             if args.action in ("serve", "start"):
