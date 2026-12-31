@@ -30,7 +30,7 @@ async def site(tmp_path, monkeypatch, unused_tcp_port, language):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("width,language", [(1360, "es-ES"), (390, "en-US")])
-async def test_settings_and_explorer(site, width, language):
+async def test_settings_and_explorer(site, width, language, tmp_path):
     url, email, password = site
     mobile = width < 600
     async with playwright.async_playwright() as pw:
@@ -159,5 +159,16 @@ async def test_settings_and_explorer(site, width, language):
         await page.reload()
         await playwright.expect(backup).to_be_enabled()
         assert not await backup.is_checked()
+        await page.get_by_role("button", name="Descargar master.key").click(
+            timeout=5000
+        )
+        await page.get_by_label("Contraseña web", exact=True).fill(password)
+        async with page.expect_download() as exported:
+            await page.get_by_role("button", name="Confirmar descarga").click()
+        key = await exported.value
+        assert key.suggested_filename == "master.key"
+        assert (await key.path()).read_bytes() == (
+            tmp_path / "instance/master.key"
+        ).read_bytes()
         assert not errors
         await browser.close()

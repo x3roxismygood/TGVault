@@ -319,6 +319,59 @@ class UI:
                 pass
         return peer
 
+    async def check_password(self, req, email, password):
+        async with self.login_lock:
+            now = time.monotonic()
+            ip = self.login_ip(req)
+            self.failures = {
+                k: v for k, v in self.failures.items() if v and v[-1] > now - 60
+            }
+            failures = self.failures.setdefault(ip, deque())
+            while failures and failures[0] <= now - 60:
+                failures.popleft()
+            if len(failures) >= 8:
+                raise web.HTTPTooManyRequests()
+            candidate = await asyncio.to_thread(derive, password, meta(self.db, "salt"))
+            if not hmac.compare_digest(
+                candidate, meta(self.db, "password")
+            ) or email.casefold() != meta(self.db, "email"):
+                failures.append(now)
+                return False
+            del self.failures[ip]
+            return True
+
+    async def download_key(self, req):
+        self.privacy.require_access(req)
+        origin = req.headers.get("Origin", "")
+        local = origin == f"http://{req.host}" and re.fullmatch(
+            r"http://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?", origin
+        )
+        if not local and not (origin == self.site and origin.startswith("https://")):
+            raise web.HTTPForbidden()
+        if not req.content_length or req.content_length > 4096:
+            raise web.HTTPBadRequest()
+        try:
+            password = (await req.json())["password"]
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest() from None
+        if not isinstance(password, str) or not await self.check_password(
+            req, meta(self.db, "email"), password
+        ):
+            raise web.HTTPForbidden()
+        # La sesión puede cerrarse mientras se comprueba la contraseña.
+        self.privacy.require_access(req)
+        key = (self.gw.spool.parent / "master.key").read_bytes()
+        if len(key) != 32:
+            raise web.HTTPInternalServerError()
+        return web.Response(
+            body=key,
+            content_type="application/octet-stream",
+            headers={
+                "Content-Disposition": 'attachment; filename="master.key"',
+                "Cache-Control": "private, no-store",
+            },
+        )
+
     async def api(self, req):
         path = req.match_info["path"]
         op = f"{req.method} {path}"
@@ -376,31 +429,15 @@ class UI:
                     raise ValueError("Petición inválida")
                 data = await req.json()
                 if op == "POST session/token":
-                    async with self.login_lock:
-                        now = time.monotonic()
-                        ip = self.login_ip(req)
-                        self.failures = {
-                            k: v
-                            for k, v in self.failures.items()
-                            if v and v[-1] > now - 60
-                        }
-                        failures = self.failures.setdefault(ip, deque())
-                        while failures and failures[0] <= now - 60:
-                            failures.popleft()
-                        if len(failures) >= 8:
-                            return reply(
-                                None, 429, "Demasiados intentos. Espera un minuto"
-                            )
-                        candidate = await asyncio.to_thread(
-                            derive, data["password"], meta(self.db, "salt")
+                    try:
+                        valid = await self.check_password(
+                            req, data["email"], data["password"]
                         )
-                        if not hmac.compare_digest(
-                            candidate, meta(self.db, "password")
-                        ) or data["email"].casefold() != meta(self.db, "email"):
-                            failures.append(now)
-                            return reply(None, 40069, "Correo o contraseña incorrectos")
-                        del self.failures[ip]
-                        return reply({"user": self.user(), "token": self.session()})
+                    except web.HTTPTooManyRequests:
+                        return reply(None, 429, "Demasiados intentos. Espera un minuto")
+                    if not valid:
+                        return reply(None, 40069, "Correo o contraseña incorrectos")
+                    return reply({"user": self.user(), "token": self.session()})
                 refresh = sha(data["refresh_token"].encode())
                 if req.method == "POST":
                     token = self.session(refresh)
@@ -761,6 +798,7 @@ async def running(root, db, remote):
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
+        app.router.add_post("/api/ui/privacy/master.key", ui.download_key)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
         app.router.add_get("/private/{token}", ui.download)

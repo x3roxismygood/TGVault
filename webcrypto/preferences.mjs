@@ -119,6 +119,14 @@ async function policy(changes) {
   panel.querySelector("#index-time").textContent = (sync.checked && settings.index_error) || last;
 }
 
+function download(blob, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 const markup = `
 <style>
 tgv-privacy {display:block;max-width:700px;font:14px/1.5 Helvetica,Arial,sans-serif}
@@ -162,8 +170,20 @@ tgv-privacy input[type=checkbox] {width:auto;margin:0 6px 0 0;accent-color:#199D
 </div>
 <div class="box">
 <label><input type="checkbox" name="index_sync" checked disabled><strong>Sincronizar la base de datos en Mensajes guardados</strong></label>
-<p>Se actualiza el mismo archivo cifrado en Telegram. Guarda master.key por separado para poder restaurarlo. Desmarcar esta opción conserva la última copia.</p>
+<p>Se actualiza el mismo archivo cifrado en Telegram. Desmarcar esta opción conserva la última copia.</p>
 <span id="index-time" aria-live="polite"></span>
+</div>
+<div class="box">
+<strong>Clave de recuperación</strong>
+<p>Necesitarás master.key para restaurar el índice y abrir los archivos estándar. Guárdala fuera de Telegram, en un lugar seguro.</p>
+<button type="button" id="download-master">Descargar master.key</button>
+<form hidden id="master-key" method="post">
+<p>La clave se descarga sin cifrar. Confirma tu contraseña web de TGVault.</p>
+<input type="password" name="password" aria-label="Contraseña web" placeholder="Contraseña web" autocomplete="current-password" required>
+<div class="actions"><button type="submit" class="primary">Confirmar descarga</button>
+<button type="reset">Cancelar</button></div>
+</form>
+<output aria-live="polite"></output>
 </div>`;
 
 function render() {
@@ -206,6 +226,53 @@ async function mount(stack) {
   const form = node.querySelector("form"),
     out = node.querySelector("output");
   const { key, pass, repeat } = form.elements;
+  const master = node.querySelector("#master-key");
+  const exportKey = node.querySelector("#download-master");
+  const notice = master.nextElementSibling;
+  if (!window.isSecureContext) {
+    exportKey.disabled = true;
+    notice.textContent = "Abre TGVault por HTTPS o en localhost para descargar la clave.";
+  }
+  exportKey.onclick = () => {
+    notice.textContent = "";
+    exportKey.hidden = true;
+    master.hidden = false;
+    master.elements.password.focus();
+  };
+  master.onreset = () => {
+    master.hidden = true;
+    exportKey.hidden = false;
+    notice.textContent = "";
+  };
+  master.onsubmit = async (e) => {
+    e.preventDefault();
+    const buttons = master.querySelectorAll("button");
+    for (const button of buttons) button.disabled = true;
+    notice.textContent = "";
+    try {
+      const body = JSON.stringify({ password: master.elements.password.value });
+      master.elements.password.value = "";
+      const res = await fetch("/api/ui/privacy/master.key", {
+        method: "POST",
+        headers: { "X-TGV-Preference": "1", "Content-Type": "application/json" },
+        body,
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (res.status === 401) throw Error("Recarga Preferencias para renovar el acceso.");
+      if (res.status === 403) throw Error("Comprueba la contraseña web y la dirección de TGVault.");
+      if (res.status === 429) throw Error("Demasiados intentos. Espera un minuto.");
+      if (!res.ok) throw Error("No se pudo descargar la clave.");
+      const blob = await res.blob();
+      if (blob.size !== 32) throw Error("La clave no es válida.");
+      download(blob, "master.key");
+      master.reset();
+    } catch (err) {
+      notice.textContent = err.message;
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  };
   const sync = node.querySelector("[name=index_sync]");
   sync.onchange = async () => {
     sync.disabled = true;
@@ -267,11 +334,10 @@ async function mount(stack) {
       if (creating) {
         if (pass.value !== repeat.value) throw Error("Las frases no coinciden.");
         const data = await generate(pass.value);
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
-        link.download = "TGVault-" + crypto.randomUUID().slice(0, 8) + ".tgvkey";
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        download(
+          new Blob([data], { type: "application/octet-stream" }),
+          "TGVault-" + crypto.randomUUID().slice(0, 8) + ".tgvkey",
+        );
         out.textContent = "Abre la clave descargada para verificarla antes de activar el cifrado.";
       } else {
         const file = key.files[0];

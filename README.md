@@ -241,7 +241,9 @@ El índice no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o 
 
 En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra el índice con `instance/master.key` y actualiza el archivo `T-Drive_FileSystem.db.tgv` editando el mismo mensaje. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
 
-Guarda `master.key` fuera de Telegram. La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
+En **Ajustes → Preferencias → Descargar master.key**, confirma tu contraseña web. Usa HTTPS o abre TGVault desde localhost. El archivo se descarga sin cifrar. Guárdalo en un lugar seguro fuera de Telegram.
+
+La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. Las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
 
 Para recuperar el índice, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 

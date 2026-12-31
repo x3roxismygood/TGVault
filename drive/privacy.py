@@ -58,7 +58,7 @@ class Preferences:
             path="/api/ui/privacy",
         )
 
-    async def handle(self, request):
+    def require_access(self, request):
         grant = self.grants.get(request.cookies.get("tgv_preference"))
         if (
             request.headers.get("X-TGV-Preference") != "1"
@@ -70,6 +70,9 @@ class Preferences:
             ).fetchone()
         ):
             raise web.HTTPUnauthorized()
+
+    async def handle(self, request):
+        self.require_access(request)
         if request.method == "PUT":
             if not request.content_length or request.content_length > 512:
                 raise web.HTTPBadRequest()

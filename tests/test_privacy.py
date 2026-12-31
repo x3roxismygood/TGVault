@@ -13,6 +13,57 @@ from drive.tgvault import running, setup
 
 
 @pytest.mark.asyncio
+async def test_download_master_key(tmp_path, monkeypatch, unused_tcp_port):
+    site = f"http://127.0.0.1:{unused_tcp_port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
+    email, password = "user@example.org", secrets.token_hex(18)
+    await setup(tmp_path, email, password, site)
+    root = tmp_path / "instance"
+    url = site + "/api/ui/privacy/master.key"
+    headers = {"X-TGV-Preference": "1", "Origin": site}
+    with closing(open_db(root)) as db:
+        async with (
+            running(root, db, None),
+            ClientSession(cookie_jar=CookieJar(unsafe=True)) as client,
+        ):
+
+            async def download(secret, **options):
+                return await client.post(
+                    url, headers={**headers, **options}, json={"password": secret}
+                )
+
+            assert (await download(password)).status == 401
+            async with client.post(
+                site + "/api/v4/session/token",
+                json={"email": email, "password": password},
+            ) as res:
+                token = (await res.json())["data"]["token"]["access_token"]
+            await client.get(
+                site + "/api/v4/user/setting",
+                headers={"Authorization": "Bearer " + token},
+            )
+            assert (await client.get(url, headers=headers)).status in (404, 405)
+            assert (await client.post(url, json={"password": password})).status == 401
+            assert (
+                await download(password, Origin="https://example.org")
+            ).status == 403
+            assert (
+                await download(password, Origin="http://drive.test", Host="drive.test")
+            ).status == 403
+            assert (await download("incorrecta")).status == 403
+            async with await download(password) as res:
+                assert (
+                    res.status == 200 and res.content_type == "application/octet-stream"
+                )
+                assert res.content_disposition.filename == "master.key"
+                assert "no-store" in res.headers["Cache-Control"]
+                assert await res.read() == (root / "master.key").read_bytes()
+            with db:
+                db.execute("DELETE FROM td_sessions")
+            assert (await download(password)).status == 401
+
+
+@pytest.mark.asyncio
 async def test_private_upload_and_remote_read(tmp_path, monkeypatch, unused_tcp_port):
     site = f"http://127.0.0.1:{unused_tcp_port}"
     monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
