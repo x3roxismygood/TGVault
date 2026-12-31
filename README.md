@@ -264,6 +264,6 @@ Las contribuciones son bienvenidas mediante [issues](https://github.com/x3roxism
 ## Licencias y créditos
 
 - Interfaz web de [Cloudreve](https://github.com/cloudreve/cloudreve) 4.20.0, bajo [GPL v3](vendor/cloudreve-ui/LICENSE). Consulta sus [créditos y código fuente](vendor/cloudreve-ui/README.md).
-- Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE).
+- Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE)
 
 TGVault es un proyecto independiente, sin afiliación con Telegram, T-Drive ni Cloudreve. Al usarlo debes cumplir las [condiciones de la API de Telegram](https://core.telegram.org/api/terms).
