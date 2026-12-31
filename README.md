@@ -79,7 +79,7 @@ Una subida aceptada solo significa que está en la cola local. Usa `status` para
 - Una cuenta de Telegram.
 - Un API ID y un API hash de [my.telegram.org](https://my.telegram.org) ([guía oficial](https://core.telegram.org/api/obtaining_api_id)).
 - Python 3.11 o posterior de 64 bits, o Docker con Compose.
-- Espacio libre en disco para la cola de subida.
+- Espacio libre para la cola y para las descargas grandes. Cada descarga puede usar un archivo temporal cifrado de unos 32 MiB. Se admiten hasta 32 descargas simultáneas. Si se alcanza el límite, el servidor responde con HTTP 503 y pide reintentar en dos segundos. Una escritura bloqueada se cancela al cabo de 60 segundos.
 
 ### Descarga
 
