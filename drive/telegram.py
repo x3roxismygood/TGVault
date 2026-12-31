@@ -1,16 +1,18 @@
 import asyncio
 import io
 import json
+import re
 import secrets
 import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import qrcode
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, types
 
-from .backup import snapshot
+from .backup import decrypt_index, empty_index, install_index, snapshot
 from .catalog import DB_NAME, meta, set_meta, sync
 from .console import prompt
 from .gateway import sha
@@ -99,6 +101,78 @@ def cooldown(db, exc):
     print(f"Telegram solicita una pausa de {seconds} s", flush=True)
 
 
+async def recover_index(root, db, client, owner):
+    messages = await client.get_messages(
+        "me", search="TGVault", filter=types.InputMessagesFilterDocument, limit=None
+    )
+    copies = [
+        msg
+        for msg in messages
+        if msg.chat_id == owner
+        and msg.document
+        and msg.file.name == DB_NAME + ".tgv"
+        and re.fullmatch(r"TGVault · [0-9a-f]{32}", msg.raw_text or "")
+    ]
+    if not copies:
+        return
+    print("Índices de TGVault en Mensajes guardados")
+    for i, msg in enumerate(copies, 1):
+        date = (msg.edit_date or msg.date).astimezone()
+        print(f"{i}. {date:%d/%m/%Y %H:%M} · mensaje {msg.id}")
+    choice = 1
+    if len(copies) > 1:
+        answer = (
+            await prompt("Número de copia o NUEVA para empezar de cero > ")
+        ).strip()
+        if answer == "NUEVA":
+            return
+        if not answer.isdecimal() or not 1 <= int(answer) <= len(copies):
+            raise TelegramInputError("Restauración cancelada")
+        choice = int(answer)
+    msg = copies[choice - 1]
+    payload = None
+    print(
+        "Detén la instalación anterior antes de restaurar. La clave se lee en este equipo."
+    )
+    while True:
+        answer = (
+            await prompt(
+                "Ruta de master.key, NUEVA para empezar de cero o Intro para cancelar > "
+            )
+        ).strip()
+        if answer == "NUEVA":
+            return
+        if not answer:
+            raise TelegramInputError("Restauración cancelada")
+        try:
+            path = Path(answer.strip("\"'")).expanduser()
+            if not path.is_file() or path.stat().st_size != 32:
+                print("Elige el archivo master.key original.")
+                continue
+            key = path.read_bytes()
+        except OSError:
+            print("No se pudo leer master.key. Comprueba la ruta y el archivo.")
+            continue
+        if payload is None:
+            payload = await client.download_media(msg, file=bytes)
+            if not payload or len(payload) != msg.document.size:
+                raise TelegramInputError("Descarga del índice incompleta")
+        try:
+            plain = decrypt_index(payload, key)
+            break
+        except ValueError as exc:
+            print(exc)
+    try:
+        install_index(root, db, plain, key, msg, sha(payload))
+    except ValueError as exc:
+        raise TelegramInputError(str(exc)) from None
+    except (sqlite3.Error, OSError):
+        raise TelegramInputError(
+            "No se pudo instalar el índice. Revisa el disco y los permisos"
+        ) from None
+    print("Índice restaurado. Recarga la página si ya está abierta.", flush=True)
+
+
 @asynccontextmanager
 async def connect(root, db, action, qr=False):
     config = root / "telegram.json"
@@ -166,6 +240,8 @@ async def connect(root, db, action, qr=False):
                 ).strip().lower() != "s":
                     await client.log_out()
                     raise TelegramInputError("Vinculación cancelada")
+            elif empty_index(db):
+                await recover_index(root, db, client, me.id)
         bind(db, me.id)
         yield Telegram(client, me.id, db)
     except WAITS as exc:

@@ -1,18 +1,184 @@
+import asyncio
 import secrets
 import time
 from contextlib import closing
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from telethon import errors
 
-from drive.backup import restore_index
-from drive.catalog import create, meta, move, open_db, set_meta
+from drive import __main__ as cli
+from drive import telegram
+from drive.backup import restore_index, snapshot
+from drive.catalog import DB_NAME, create, meta, move, open_db, set_meta
 from drive.files import resolve
 from drive.gateway import Gateway
 from drive.telegram import Telegram, bind, sync_index, upload_one
 from drive.tgvault import setup
+
+
+@pytest_asyncio.fixture
+async def login(tmp_path, monkeypatch):
+    source = tmp_path / "old"
+    source.mkdir()
+    await setup(source, "old@example.org", secrets.token_hex(18), "http://localhost")
+    old = source / "instance"
+    marker = secrets.token_hex(16)
+    with closing(open_db(old)) as db:
+        bind(db, 42)
+        with db:
+            set_meta(db, "index_id", marker)
+            create(db, "0", "Recuperada")
+        _, payload = snapshot(old, Gateway(old, db, None).cipher, None)
+    await setup(tmp_path, "new@example.org", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    (root / "telegram.json").write_text("{}")
+    client = AsyncMock()
+    client.get_me.return_value = SimpleNamespace(id=42, bot=False)
+    client.get_messages.return_value = [
+        SimpleNamespace(
+            chat_id=42,
+            id=123,
+            file=SimpleNamespace(name=DB_NAME + ".tgv"),
+            raw_text="TGVault · " + marker,
+            document=SimpleNamespace(size=len(payload)),
+            date=datetime.now(UTC),
+            edit_date=None,
+        )
+    ]
+    client.download_media.return_value = payload
+    monkeypatch.setattr(telegram, "TelegramClient", lambda *a, **kw: client)
+    monkeypatch.setattr(
+        telegram, "prompt", AsyncMock(return_value=str(old / "master.key"))
+    )
+    return root, client, old / "master.key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [True, False])
+async def test_restore_on_first_login(login, monkeypatch, start):
+    root, client, key = login
+    with closing(open_db(root)) as db:
+        gw = Gateway(root, db, None)
+        before = meta(db, "password")
+        telegram.prompt.side_effect = [str(root / "master.key"), f'"{key}"']
+        if start:
+            monkeypatch.setattr(
+                cli, "worker", AsyncMock(side_effect=asyncio.CancelledError)
+            )
+            with pytest.raises(asyncio.CancelledError):
+                await cli.reconnect(root, gw, True)
+        else:
+            async with telegram.connect(root, db, "login", qr=True):
+                pass
+            gw = Gateway(root, db, None)
+        assert resolve(db, "tgvault://my/Recuperada")
+        assert meta(db, "password") == before and meta(db, "email") == "new@example.org"
+        assert meta(db, "index_message") == "123"
+        assert (root / "master.key").read_bytes() == key.read_bytes()
+        assert not snapshot(root, gw.cipher, meta(db, "index_digest"))
+        nonce = secrets.token_bytes(12)
+        assert (
+            gw.cipher.decrypt(
+                nonce, AESGCM(key.read_bytes()).encrypt(nonce, b"ok", None), None
+            )
+            == b"ok"
+        )
+        async with telegram.connect(root, db, "login") as remote:
+            gw.remote = remote
+            await sync_index(gw)
+        client.get_messages.assert_awaited_once()
+        client.download_media.assert_awaited_once()
+        client.send_file.assert_not_awaited()
+        client.edit_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cancel_restore(login):
+    root, client, _ = login
+    initial = (root / "master.key").read_bytes()
+    telegram.prompt.return_value = ""
+    with closing(open_db(root)) as db:
+        with pytest.raises(telegram.TelegramInputError, match="cancelada"):
+            async with telegram.connect(root, db, "login"):
+                pytest.fail("No debe iniciar la sincronización")
+        assert not meta(db, "owner") and not meta(db, "index_id")
+        assert (root / "master.key").read_bytes() == initial
+        client.send_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_local_changes_during_restore(login):
+    root, client, _ = login
+    initial = (root / "master.key").read_bytes()
+    with closing(open_db(root)) as db:
+
+        async def download(*args, **kwargs):
+            with db:
+                create(db, "0", "Local")
+            return client.download_media.return_value
+
+        client.download_media.side_effect = download
+        with pytest.raises(telegram.TelegramInputError, match="local"):
+            async with telegram.connect(root, db, "login"):
+                pytest.fail("No debe sustituir los cambios locales")
+        assert resolve(db, "tgvault://my/Local")
+        assert (root / "master.key").read_bytes() == initial
+
+
+@pytest.mark.asyncio
+async def test_multiple_saved_indexes(login):
+    root, client, key = login
+    msg = client.get_messages.return_value[0]
+    client.get_messages.return_value = [
+        SimpleNamespace(**{**vars(msg), "id": 789}),
+        msg,
+    ]
+    telegram.prompt.side_effect = ["2", str(key)]
+    with closing(open_db(root)) as db:
+        async with telegram.connect(root, db, "login"):
+            assert meta(db, "index_message") == "123"
+            client.download_media.assert_awaited_once_with(msg, file=bytes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["none", "local", "new", "wrong_account", "wrong_marker"]
+)
+async def test_login_without_restore(login, scenario):
+    root, client, _ = login
+    initial = (root / "master.key").read_bytes()
+    msg = client.get_messages.return_value[0]
+    with closing(open_db(root)) as db:
+        if scenario == "local":
+            with db:
+                create(db, "0", "Local")
+        if scenario == "none":
+            msg.file.name = "otro.tgv"
+        if scenario == "new":
+            telegram.prompt.return_value = "NUEVA"
+        if scenario == "wrong_account":
+            client.get_me.return_value.id = msg.chat_id = 43
+        if scenario == "wrong_marker":
+            msg.raw_text = "TGVault · " + secrets.token_hex(16)
+        if scenario.startswith("wrong"):
+            with pytest.raises(telegram.TelegramInputError, match="no corresponde"):
+                async with telegram.connect(root, db, "login"):
+                    pytest.fail("No debe aceptar el índice")
+            assert not meta(db, "owner")
+        else:
+            async with telegram.connect(root, db, "login"):
+                assert meta(db, "owner") == "42"
+            client.download_media.assert_not_awaited()
+        if scenario == "local":
+            client.get_messages.assert_not_awaited()
+            assert resolve(db, "tgvault://my/Local")
+        assert not meta(db, "index_id")
+        assert (root / "master.key").read_bytes() == initial
 
 
 @pytest.mark.asyncio

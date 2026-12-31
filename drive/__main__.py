@@ -69,6 +69,8 @@ async def reconnect(root, gw, start):
             continue
         try:
             async with connect(root, gw.db, action, False) as remote:
+                if action == "login" and meta(gw.db, "index_message"):
+                    gw.load_key()
                 action = "serve"
                 gw.remote = remote
                 delay = 2

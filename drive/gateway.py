@@ -69,12 +69,15 @@ class Gateway:
         self.remote = remote
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
-        self.cipher = AESGCM((root / "master.key").read_bytes())
+        self.load_key()
         self.slots = asyncio.Semaphore(2)
         self.readers = 0
         self.receiving = Counter()
         self.cached = None
         self.expiry = None
+
+    def load_key(self):
+        self.cipher = AESGCM((self.spool.parent / "master.key").read_bytes())
 
     @contextmanager
     def receiving_block(self, uid):
