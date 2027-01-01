@@ -1,10 +1,10 @@
-# Contribuir a TGVault
+# Cómo contribuir
 
-Crea una rama desde `main`. Para corregir un fallo, reproduce primero el caso con una prueba y separa los cambios por problema. Escribe en español los mensajes al usuario y la documentación.
+Crea una rama desde `main`. Si vas a corregir un fallo, escribe primero una prueba que lo reproduzca y haz un cambio por problema. Los mensajes al usuario y la documentación van en español.
 
-## Comprobar el cambio
+## Probar los cambios
 
-Usa un entorno virtual con Python 3.11 o posterior de 64 bits. Desde la raíz ejecuta lo siguiente.
+Necesitas Python 3.11 o posterior de 64 bits, mejor en un entorno virtual:
 
 ```sh
 python -m pip install -r requirements-dev.txt
@@ -13,9 +13,9 @@ ruff check drive tests
 ruff format --check drive tests
 ```
 
-Las pruebas usan directorios temporales, puertos libres y Telegram simulado. Deja `TEST_INDEX` sin definir salvo que quieras probar la importación de un índice de T-Drive de prueba. Nunca subas ese índice.
+Las pruebas usan carpetas temporales, puertos libres y un Telegram simulado. `TEST_INDEX` solo hace falta para probar la importación desde T-Drive; no subas nunca ese archivo.
 
-Para el cliente usa Node.js 24 y Yarn Classic 1.22.22.
+Para la parte del navegador necesitas Node.js 24 y Yarn Classic 1.22.22:
 
 ```sh
 cd webcrypto
@@ -24,10 +24,17 @@ yarn test
 yarn build
 ```
 
-Incluye `drive/vault.js` si cambias el cliente. Comprueba en un navegador el acceso, las vistas previas y Preferencias. Conserva los archivos originales de la interfaz y sus sumas. Los cambios en SQLite deben admitir instalaciones previas. Mantén la compatibilidad con las claves y los bloques existentes.
+Si cambias algo ahí, incluye el `drive/vault.js` generado y prueba en un navegador el acceso, las vistas previas y Preferencias.
 
-## Revisión y publicación
+Ten presente que hay instalaciones en uso: los cambios en la base de datos deben migrarlas, y las claves y bloques existentes tienen que seguir funcionando. No modifiques los archivos originales de la interfaz ni sus sumas.
 
-Describe qué fallaba, cómo lo probaste y qué queda pendiente. Usa ejemplos ficticios. Consulta [Seguridad](SECURITY.md) para problemas que requieran comunicación privada.
+## Al abrir un pull request
 
-Antes de publicar, revisa la licencia del código propio y la redistribución de la interfaz, sincroniza `drive.__version__` con el historial de cambios y comprueba la CI. Al subir una etiqueta de versión que empiece por `v`, GitHub ejecuta las pruebas y, si existe `LICENSE`, publica el ZIP y `SHA256SUMS`. Verifica la descarga con `sha256sum -c SHA256SUMS` o compara la suma con `Get-FileHash` en PowerShell.
+Cuenta qué fallaba, cómo lo has probado y qué queda pendiente. Usa datos inventados. Los problemas de seguridad no van en público: mira [Seguridad](SECURITY.md).
+
+## Publicar una versión
+
+1. Decide la licencia del código propio y revisa la redistribución de la interfaz.
+2. Iguala `drive.__version__` con el [historial de cambios](CHANGELOG.md) y comprueba que la CI pasa.
+3. Sube una etiqueta que empiece por `v`. GitHub ejecuta las pruebas y, si existe `LICENSE`, publica el ZIP y `SHA256SUMS`.
+4. Comprueba la descarga con `sha256sum -c SHA256SUMS`, o con `Get-FileHash` en PowerShell.
