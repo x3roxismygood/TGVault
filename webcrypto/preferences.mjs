@@ -179,7 +179,7 @@ async function policy(changes) {
 const markup = `
 <style>
 html:has(meta[name="theme-color"][content="#20242B" i]) tgv-privacy {color-scheme:dark}
-tgv-privacy {color-scheme:light;display:block;max-width:900px;font:14px/1.5 Helvetica,Arial,sans-serif}
+tgv-privacy {--line:light-dark(#b9bfc8,#4b5360);color-scheme:light;display:block;max-width:900px;font:14px/1.5 Helvetica,Arial,sans-serif}
 tgv-privacy output {white-space:pre-wrap}
 tgv-privacy strong {font-weight:bold}
 tgv-privacy .box,tgv-privacy .option {margin:12px 0;border:1px solid var(--line);border-radius:10px;padding:16px}
