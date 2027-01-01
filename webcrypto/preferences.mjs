@@ -1,13 +1,55 @@
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
 import { archiveInfo, passwordKey, passkey, recover, restore, signingKey, signFrame, answer, unlock, transform } from "./keys.mjs";
 
+let t, locale;
+
+function errorText(err) {
+  if (err.name === "NotAllowedError") return t.denied;
+  if (err.name === "SecurityError") return t.domain;
+  if (err.name === "OperationError") return t.incorrect;
+  if (err.message === "PRF") return t.unsupported;
+  if (["minimum", "otherKey", "openBackup"].includes(err.message)) return t[err.message];
+  return Object.values(t).includes(err.message) ? err.message : t.failed;
+}
+
+function translate(node) {
+  for (const el of node.querySelectorAll("[data-label]")) el.textContent = t[el.dataset.label];
+  for (const el of node.querySelectorAll("[data-placeholder]")) el.placeholder = t[el.dataset.placeholder];
+  for (const el of node.querySelectorAll("[data-alt]")) el.alt = t[el.dataset.alt];
+}
+
+window.tgvLanguage = (language, messages) => {
+  if (!messages) return;
+  if (t && language !== locale) {
+    for (const el of document.querySelectorAll("tgv-privacy output, #recovery [role=status], #tgv-warning")) {
+      if (!el.textContent || el.matches("#recovery output")) continue;
+      const key = Object.keys(t).find(key => t[key] === el.textContent);
+      if (key) el.textContent = messages[key];
+    }
+  }
+  locale = language;
+  t = messages;
+  document.querySelector('meta[name="description"]').content = t.description;
+  const code = document.getElementById("tgv-code");
+  if (code) code.placeholder = t.code;
+  if (!panel?.isConnected) return updatePanel();
+  translate(panel);
+  for (const input of panel.querySelectorAll("input")) input.setCustomValidity("");
+  if (!settings) return;
+  const form = panel.querySelector("#two-factor");
+  factorLabels(form);
+  sessions(panel);
+  backupStatus(panel.querySelector("[name=index_sync]"));
+  render();
+};
+
 const sessionKey = document.currentScript.dataset.session;
 const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("tgvault-lock") : null;
 let signing, settings, timer, totp = false, epoch = 0;
 async function watchSession() {
   const current = epoch;
   const { lease } = await call("lease", {});
-  if (current !== epoch) throw Error("Clave bloqueada.");
+  if (current !== epoch) throw Error(t.locked);
   clearInterval(timer);
   timer = setInterval(async () => {
     const response = await fetch("/api/ui/privacy/alive", {
@@ -16,7 +58,6 @@ async function watchSession() {
     if (response && !response.ok && epoch === current) lock();
   }, 10000);
 }
-const message = "Desbloquea la clave de cifrado en Ajustes → Preferencias.";
 let pair,
   panel,
   active,
@@ -27,6 +68,7 @@ function lock() {
   clearInterval(timer);
   panel?.querySelectorAll('input[type="password"],input[type="file"]').forEach((input) => { input.value = ""; });
   panel?.querySelectorAll(".overview output").forEach((out) => { out.textContent = ""; });
+  if (panel) panel.querySelector("#key-label bdi").textContent = "";
   if (panel && settings) enrollment(panel.querySelector("#two-factor"));
   clear(pair);
   clear(signing);
@@ -76,12 +118,14 @@ navigator.serviceWorker?.addEventListener("message", async (event) => {
   const port = event.ports[0];
   try {
     const recipient = active || "";
-    if (action === "active") {
+    if (action === "warning") {
+      port.postMessage(context === "restart" ? t.restart : t.unlock);
+    } else if (action === "active") {
       if (recipient && recipient !== pair?.id) throw Error();
       port.postMessage(recipient ? { key: recipient, signer: signing.publicKey } : "");
     } else if (action === "matches") {
       const match = !!pair && pair.id === context.split(".")[2];
-      if (!match) warn(message);
+      if (!match) warn(t.unlock);
       port.postMessage(match);
     } else {
       if (!pair || (action === "seal" && pair.id !== recipient)) throw Error();
@@ -96,7 +140,7 @@ navigator.serviceWorker?.addEventListener("message", async (event) => {
     }
   } catch {
     warn(
-      action === "open" ? "No se pudo verificar el archivo. Comprueba la clave y la integridad." : message,
+      action === "open" ? t.integrity : t.unlock,
     );
     port.postMessage(null);
   }
@@ -144,10 +188,13 @@ XMLHttpRequest.prototype.open = function (method, url, ...options) {
     (!channelReady || !navigator.serviceWorker?.controller) &&
     (active !== "" || path.includes("/upload/v") || path.endsWith("/content"))
   ) {
-    warn("Actualiza TGVault antes de subir archivos privados.");
-    throw new Error("Falta el controlador de cifrado");
+    warn(t.reload);
+    throw new Error(t.reload);
   }
-  return open.call(this, method, url, ...options);
+  const result = open.call(this, method, url, ...options);
+  if (locale && path.startsWith("/api/") && new URL(url, location.href).origin === location.origin)
+    this.setRequestHeader("X-TGV-Language", locale);
+  return result;
 };
 
 async function policy(changes) {
@@ -159,8 +206,8 @@ async function policy(changes) {
   if (!res.ok)
     throw Error(
       res.status === 409
-        ? "Termina las subidas pendientes y recarga Preferencias."
-        : "Recarga Preferencias para renovar el acceso.",
+        ? t.finish
+        : t.refresh,
     );
   settings = await res.json();
   active = settings.recipient;
@@ -168,12 +215,86 @@ async function policy(changes) {
   const sync = panel.querySelector("[name=index_sync]");
   sync.checked = settings.index_sync;
   sync.disabled = false;
+  backupStatus(sync);
+}
+
+window.tgvPlayer = () => ({
+  lang: locale,
+  i18n: { [locale.toLowerCase()]: t.player },
+});
+
+window.tgvPage = (type, page) => {
+  if (type === "page") return t.page + " " + page;
+  return { first: t.firstPage, last: t.lastPage, previous: t.prev, next: t.forward }[type];
+};
+
+window.tgvCalendar = dayjs => {
+  const name = locale.toLowerCase();
+  if (!dayjs.Ls[name]) {
+    const month = new Intl.DateTimeFormat(locale, { month: "long" });
+    const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" });
+    const order = new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit" })
+      .formatToParts(new Date()).map(({ type, value }) =>
+        ({ year: "YYYY", month: "MM", day: "DD" })[type] || value).join("");
+    const date = t.months ? "YYYY/MM/DD" : order;
+    const region = new Intl.Locale(locale);
+    const week = region.getWeekInfo?.() || region.weekInfo;
+    dayjs.locale({
+      name,
+      months: t.months || Array.from({ length: 12 }, (_, i) => month.format(new Date(2023, i, 1))),
+      weekdays: t.weekdays || Array.from({ length: 7 }, (_, i) => weekday.format(new Date(2023, 0, i + 1))),
+      weekStart: (week?.firstDay ?? 1) % 7,
+      formats: { L: date, LL: date, LT: "HH:mm" },
+    }, null, true);
+  }
+  return {
+    adapterLocale: name,
+    localeText: {
+      previousMonth: t.previousMonth, nextMonth: t.nextMonth,
+      cancelButtonLabel: t.cancel, clearButtonLabel: t.clear, todayButtonLabel: t.today,
+      okButtonLabel: window.tgvText("common:ok"), datePickerToolbarTitle: t.chooseDate,
+      dateTimePickerToolbarTitle: t.chooseDate, timePickerToolbarTitle: t.clock.time,
+      timeTableLabel: t.clock.time, openTimePickerDialogue: () => t.clock.time,
+      selectViewText: view => t.clock[view] || t.clock.time,
+      clockLabelText: view => t.clock[view] || t.clock.time,
+      hoursClockNumberText: n => t.clock.hours + ": " + n,
+      minutesClockNumberText: n => t.clock.minutes + ": " + n,
+      secondsClockNumberText: n => t.clock.seconds + ": " + n,
+      openDatePickerDialogue: () => t.chooseDate, dateTableLabel: t.chooseDate, fieldClearLabel: t.clear,
+      calendarViewSwitchingButtonAriaLabel: view => view === "year" ? t.calendar : t.year,
+      fieldYearPlaceholder: ({ digitAmount }) => t.digits[0].repeat(digitAmount),
+      fieldMonthPlaceholder: () => t.digits[1].repeat(2),
+      fieldDayPlaceholder: () => t.digits[2].repeat(2),
+    },
+  };
+};
+
+window.tgvRelativeTime = (n, unit) => {
+  const relative = t?.relative;
+  if (relative) {
+    if (!n) return [relative.now, relative.now];
+    const time = n + " " + relative[unit];
+    return [relative.past.replace("{time}", time), relative.future.replace("{time}", time)];
+  }
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  return [format.format(-n, unit), format.format(n, unit)];
+};
+
+function dateTime(seconds) {
+  const date = new Date(seconds * 1000);
+  if (Intl.DateTimeFormat.supportedLocalesOf(locale).length) return date.toLocaleString(locale);
+  const two = n => String(n).padStart(2, "0");
+  return [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join("/") +
+    " " + two(date.getHours()) + ":" + two(date.getMinutes());
+}
+
+function backupStatus(sync) {
   const last = settings.index_time
-    ? "Última copia confirmada (" + modes[settings.index_mode] + "): " +
-      new Date(settings.index_time * 1000).toLocaleString() +
-      (settings.pending_sync ? ". Cambio pendiente de sincronizar." : "")
-    : sync.checked ? "Primera copia pendiente." : "";
-  panel.querySelector("#index-time").textContent = (sync.checked && settings.index_error) || last;
+    ? t.last + " (" + t[settings.index_mode] + "): " +
+      dateTime(settings.index_time) +
+      (settings.pending_sync ? ". " + t.pending : "")
+    : sync.checked ? t.initial : "";
+  panel.querySelector("#index-time").textContent = sync.checked && settings.index_error ? t.retrySync : last;
 }
 
 const markup = `
@@ -224,6 +345,11 @@ tgv-privacy output:not(:empty) {margin:12px 0}
 tgv-privacy form {margin-top:12px}
 tgv-privacy input,tgv-privacy select {margin:4px 0 12px;width:100%;box-sizing:border-box}
 tgv-privacy input[type=checkbox],tgv-privacy input[type=radio] {min-height:0;width:auto;margin:0 8px 0 0;accent-color:#199DE3}
+tgv-privacy #key-label {position:relative}
+tgv-privacy #key-label input {position:absolute;inset:0;height:100%;margin:0;opacity:0;cursor:pointer}
+tgv-privacy #key-label:focus-within .pick {outline:2px solid var(--accent)}
+tgv-privacy .pick {display:block;width:fit-content;padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-block:4px}
+tgv-privacy bdi {overflow-wrap:anywhere}
 tgv-privacy #security-mode {max-width:620px}
 tgv-privacy #security-mode label {display:block}
 tgv-privacy #back {padding:8px 0;border:0;margin-bottom:12px}
@@ -241,113 +367,110 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 }
 </style>
 <div class="overview">
-<h2>Modo de seguridad</h2>
-<p>Elige cómo proteger las próximas subidas y ediciones.</p>
+<h2 data-label="title"></h2>
+<p data-label="intro"></p>
 </div>
-<button id="back" hidden>← Volver a Preferencias</button>
+<button id="back" hidden data-label="back"></button>
 
 <div class="overview">
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6"/></svg>
-<div><span class="active">Activo</span><h3>Máxima</h3><p>El navegador cifra tus archivos. Necesitas tu clave para abrirlos y recuperar la base de datos.</p>
-<small>Clave SSH dedicada o llave de acceso compatible.</small></div><button data-mode="maximum">Configurar</button></div>
+<div><span class="active" data-label="active"></span><h3 data-label="maximum"></h3><p data-label="maximumInfo"></p>
+<small data-label="maximumKey"></small></div><button data-mode="maximum" data-label="configure"></button></div>
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v3"/></svg>
-<div><span class="active">Activo</span><h3>Aumentada</h3><p>Una contraseña que tú eliges protege tus archivos y la copia de la base de datos en Telegram.</p>
-<small>El navegador cifra al subir y descifra al descargar.</small></div><button data-mode="enhanced">Configurar</button></div>
+<div><span class="active" data-label="active"></span><h3 data-label="enhanced"></h3><p data-label="enhancedInfo"></p>
+<small data-label="enhancedKey"></small></div><button data-mode="enhanced" data-label="configure"></button></div>
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0M12 15v3"/></svg>
-<div><span class="active">Activo</span><h3>Estándar</h3><p>Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos.</p>
-<small>Los archivos y la copia de la base de datos se guardan sin cifrar.</small></div><button data-mode="standard">Usar Estándar</button></div>
-<div class="actions"><button id="manage" hidden>Abrir clave actual</button><button id="lock" hidden>Bloquear</button></div>
+<div><span class="active" data-label="active"></span><h3 data-label="standard"></h3><p data-label="readable"></p>
+<small data-label="plain"></small></div><button data-mode="standard" data-label="useStandard"></button></div>
+<div class="actions"><button id="manage" hidden data-label="openCurrent"></button><button id="lock" hidden data-label="lock"></button></div>
 </div>
 <dialog aria-labelledby="heading"></dialog>
 <form id="security-mode" class="box" hidden autocomplete="off" method="post">
 <h2 id="heading" tabindex="-1"></h2>
 <p id="help"></p>
 <p id="warning" hidden></p>
-<div id="manage-key" class="actions" hidden><button type="button" id="block-key">Bloquear</button><button type="button" id="replace-key">Cambiar clave</button></div>
-<label id="method-label">Método
+<div id="manage-key" class="actions" hidden><button type="button" id="block-key" data-label="lock"></button><button type="button" id="replace-key" data-label="changeKey"></button></div>
+<label id="method-label"><span data-label="method"></span>
 <select name="method">
-<option value="ssh">Clave SSH</option>
-<option value="passkey">Llave de acceso</option>
-<option value="password">Contraseña de cifrado</option>
-<option value="legacy">Archivo de recuperación anterior</option>
+<option value="ssh" data-label="ssh"></option>
+<option value="passkey" data-label="passkey"></option>
+<option value="password" data-label="password"></option>
+<option value="legacy" data-label="legacy"></option>
 </select></label>
 <p id="requirements"></p>
-<label hidden id="register"><input type="checkbox" name="register">Registrar una llave de acceso nueva</label>
-<label hidden id="key-label"><span>Clave privada OpenSSH Ed25519</span><input type="file" name="key"></label>
-<label hidden id="pass-label"><span>Contraseña de cifrado</span><input type="password" name="pass" autocomplete="new-password"></label>
-<label hidden id="repeat-label">Repite la contraseña de cifrado<input type="password" name="repeat" autocomplete="new-password"></label>
+<label hidden id="register"><input type="checkbox" name="register"><span data-label="register"></span></label>
+<label hidden id="key-label"><span data-label="privateKey"></span><span class="pick" data-label="pick"></span><input type="file" name="key"><bdi></bdi></label>
+<label hidden id="pass-label"><span data-label="password"></span><input type="password" name="pass" autocomplete="new-password"></label>
+<label hidden id="repeat-label"><span data-label="repeat"></span><input type="password" name="repeat" autocomplete="new-password"></label>
 <div id="migration" hidden>
-<strong>¿Qué quieres cifrar con la nueva clave?</strong>
-<label><input type="radio" name="scope" value="new" checked>Solo las próximas subidas y ediciones</label>
-<label><input type="radio" name="scope" value="all">También los archivos protegidos con la clave actual</label>
-<p>La migración vuelve a cifrar los archivos en el navegador, incluida la papelera. Requiere espacio local y volver a subir los bloques. Mantén esta pestaña abierta.</p>
+<strong data-label="scope"></strong>
+<label><input type="radio" name="scope" value="new" checked><span data-label="next"></span></label>
+<label><input type="radio" name="scope" value="all"><span data-label="all"></span></label>
+<p data-label="migration"></p>
 </div>
 <div id="confirm-mode" hidden>
-<label>Contraseña de acceso a TGVault<input type="password" name="password" autocomplete="current-password"></label>
-<label>Código del autenticador o de recuperación<input type="password" name="code" autocomplete="one-time-code"></label>
+<label><span data-label="loginPassword"></span><input type="password" name="password" autocomplete="current-password"></label>
+<label><span data-label="code"></span><input type="password" name="code" autocomplete="one-time-code"></label>
 </div>
 <div class="actions">
-<button type="button" id="cancel">Cancelar</button>
-<button id="open" class="primary">Abrir clave</button>
-<button id="restore" class="primary">Restaurar base de datos</button>
-<button id="stage" class="primary" hidden>Preparar migración</button>
-<button id="activate" class="primary">Verificar y activar</button>
+<button type="button" id="cancel" data-label="cancel"></button>
+<button id="open" class="primary" data-label="openKey"></button>
+<button id="restore" class="primary" data-label="restore"></button>
+<button id="stage" class="primary" hidden data-label="prepare"></button>
+<button id="activate" class="primary" data-label="activate"></button>
 </div>
 <output aria-live="polite"></output>
 <div id="previous" hidden><p></p><button id="old" type="button"></button></div>
 </form>
 <output id="result" aria-live="polite"></output>
 <div class="overview">
-<details class="box"><summary><strong>Cambiar contraseña</strong></summary>
+<details class="box"><summary><strong data-label="changePassword"></strong></summary>
 <form id="change-password" method="post">
-<p>Al cambiar la contraseña se cerrarán las demás sesiones.</p>
-<input type="password" name="password" placeholder="Contraseña actual" autocomplete="current-password" required>
-<input type="password" name="code" placeholder="Código del autenticador o de recuperación" autocomplete="one-time-code" hidden>
-<input type="password" name="next" placeholder="Nueva contraseña" autocomplete="new-password" required>
-<input type="password" name="repeat" placeholder="Repite la nueva contraseña" autocomplete="new-password" required>
-<button value="password">Cambiar contraseña</button>
+<p data-label="logoutOthers"></p>
+<input type="password" name="password" data-placeholder="current" autocomplete="current-password" required>
+<input type="password" name="code" data-placeholder="code" autocomplete="one-time-code" hidden>
+<input type="password" name="next" data-placeholder="newPassword" autocomplete="new-password" required>
+<input type="password" name="repeat" data-placeholder="repeatPassword" autocomplete="new-password" required>
+<button value="password" data-label="changePassword"></button>
 <output aria-live="polite"></output>
 </form>
 </details>
-<details class="box"><summary><strong>Verificación en dos pasos</strong></summary>
+<details class="box"><summary><strong data-label="twoFactor"></strong></summary>
 <form id="two-factor" method="post">
-<p>Al iniciar sesión se te pedirá un código de tu aplicación de autenticación.</p>
-<p id="replace-notice" hidden>Los códigos anteriores dejarán de funcionar al confirmar. Introduce tu contraseña y un código nuevo de 6 dígitos de tu autenticador.</p>
-<input type="password" name="password" placeholder="Contraseña actual" autocomplete="current-password" required>
+<p data-label="factorHelp"></p>
+<p id="replace-notice" hidden data-label="replaceNotice"></p>
+<input type="password" name="password" data-placeholder="current" autocomplete="current-password" required>
 <div id="enrollment" hidden>
-<p>Escanea el QR con tu aplicación de autenticación e introduce el código de 6 dígitos. Tienes 5 minutos para confirmarlo.</p>
-<img alt="Código QR para configurar TGVault en tu autenticador">
-<details><summary>Introducir la clave manualmente</summary><code></code></details>
+<p data-label="scan"></p>
+<img data-alt="qr">
+<details><summary data-label="manual"></summary><code></code></details>
 </div>
-<input type="password" name="code" placeholder="Código del autenticador o de recuperación" autocomplete="one-time-code" hidden>
+<input type="password" name="code" data-placeholder="code" autocomplete="one-time-code" hidden>
 <div class="actions">
-<button value="enroll">Activar verificación en dos pasos</button>
-<button type="button" id="regenerate" hidden>Regenerar códigos de recuperación</button>
+<button value="enroll" data-label="enable"></button>
+<button type="button" id="regenerate" hidden data-label="regenerate"></button>
 </div>
 <output aria-live="polite"></output>
 <div id="recovery">
-<strong>Códigos de recuperación</strong>
-<p>Guárdalos en un lugar seguro. Solo se muestran ahora y cada código sirve una vez.</p>
+<strong data-label="codes"></strong>
+<p data-label="saveCodes"></p>
 <output></output>
 <div class="actions">
-<button type="button" id="copy-codes">Copiar códigos</button>
-<button type="button" id="download-codes">Descargar .txt</button>
+<button type="button" id="copy-codes" data-label="copy"></button>
+<button type="button" id="download-codes" data-label="download"></button>
 <span role="status"></span>
 </div>
 </div>
 </form>
 </details>
-<details class="box"><summary><strong>Sesiones activas</strong></summary><div id="sessions"></div>
+<details class="box"><summary><strong data-label="sessions"></strong></summary><div id="sessions"></div>
 </details>
 <div class="box">
-<label><input type="checkbox" name="index_sync" checked disabled><strong>Sincronizar la base de datos en Mensajes guardados</strong></label>
-<p>Se actualiza el mismo mensaje en Telegram. Desmarcar esta opción conserva la última copia.</p>
+<label><input type="checkbox" name="index_sync" checked disabled><strong data-label="sync"></strong></label>
+<p data-label="syncHelp"></p>
 <span id="index-time" aria-live="polite"></span>
 </div>
 </div>`;
-
-const modes = { standard: "Estándar", inherited: "Copia anterior", enhanced: "Aumentada", maximum: "Máxima" };
-const warning = "Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos";
 
 let archive, pendingKey;
 function discardMigration() {
@@ -380,12 +503,12 @@ function render() {
     card.querySelector(".status")?.remove();
     if (current && active) {
       const status = document.createElement("small");
-      status.textContent = pair?.id === active ? "Desbloqueado" : "Bloqueado";
+      status.textContent = pair?.id === active ? t.unlocked : t.locked;
       status.className = "status";
       heading.after(status);
     }
     button.hidden = current && settings.mode === "standard";
-    if (button.dataset.mode !== "standard") button.textContent = current ? "Modificar" : "Configurar";
+    if (button.dataset.mode !== "standard") button.textContent = current ? t.edit : t.configure;
   }
   form.hidden = !mode;
   panel.querySelector("#back").hidden = !mode || settings.restore || mode === "standard";
@@ -395,29 +518,29 @@ function render() {
   const previous = form.querySelector("#previous");
   previous.hidden = old || restore || standard || !!pendingKey || !!form.dataset.replace;
   previous.querySelector("p").textContent = enhanced ?
-    "Si cambiaste de contraseña, usa la anterior para abrir los archivos que protegiste con ella." :
-    "Si cambiaste de clave sin migrar los archivos, usa la anterior para abrirlos.";
-  previous.querySelector("button").textContent = enhanced ? "Abrir con otra contraseña" : "Abrir con otra clave";
+    t.oldPasswordInfo :
+    t.oldKeyInfo;
+  previous.querySelector("button").textContent = enhanced ? t.oldPassword : t.oldKey;
   const needsKey = active && pair?.id !== active && !restore && !old;
   const same = mode === settings.mode;
   const manage = same && !needsKey && !form.dataset.replace;
   const activate = !manage && !needsKey && !old && !restore;
   const changing = activate && same;
-  form.querySelector("#heading").textContent = restore ? "Restaurar base de datos" :
-    old ? "Abrir archivos anteriores" : needsKey ? "Abre primero la clave actual" :
-    standard ? "¿Usar el modo Estándar?" : "Seguridad " + modes[mode].toLowerCase();
-  form.querySelector("#help").textContent = restore ? "Usa el mismo método que protegía la copia de Mensajes guardados." :
-    old ? "La clave anterior solo permite leer los archivos que protegiste con ella." :
-    needsKey ? "Confirma que tienes acceso a la clave activa antes de continuar." :
-    manage ? "La clave está abierta en esta pestaña. Tendrás que volver a abrirla al recargar." :
-    standard ? "Solo se aplica a las próximas subidas y ediciones." :
-    changing ? "Conserva la clave anterior para los archivos que sigan protegidos con ella." :
-    "La configuración actual se mantendrá hasta que confirmes el cambio.";
+  form.querySelector("#heading").textContent = restore ? t.restore :
+    old ? t.oldFiles : needsKey ? t.first :
+    standard ? t.confirmStandard : t[mode];
+  form.querySelector("#help").textContent = restore ? t.restoreHelp :
+    old ? t.oldHelp :
+    needsKey ? t.prove :
+    manage ? t.tab :
+    standard ? t.future :
+    changing ? t.keep :
+    t.until;
   const warningBox = form.querySelector("#warning");
   warningBox.hidden = !standard || !activate;
-  warningBox.textContent = warning + ". La copia de la base de datos también se guardará sin cifrar.";
+  warningBox.textContent = t.readable + " " + t.plain;
   form.querySelector("#manage-key").hidden = !manage;
-  form.querySelector("#replace-key").textContent = mode === "enhanced" ? "Cambiar contraseña de cifrado" : "Cambiar clave";
+  form.querySelector("#replace-key").textContent = mode === "enhanced" ? t.changeEncryption : t.changeKey;
   form.querySelector("#migration").hidden = !(changing && mode === "maximum");
   const migration = changing && mode === "maximum" && form.elements.scope.value === "all";
   const staged = migration && pendingKey;
@@ -425,11 +548,11 @@ function render() {
   form.querySelector("#confirm-mode").hidden = !activate || (migration && !staged);
   if (staged) {
     form.querySelector("#migration").hidden = true;
-    form.querySelector("#help").textContent = "La copia local está preparada. Confirma la migración para cambiar de clave y poner los nuevos bloques en cola.";
+    form.querySelector("#help").textContent = t.ready;
   }
   form.elements.code.parentElement.hidden = !settings.totp;
   form.querySelector("#activate").hidden = !activate || (migration && !staged);
-  form.querySelector("#activate").textContent = standard ? "Usar Estándar" : changing ? "Confirmar cambio" : "Verificar y activar";
+  form.querySelector("#activate").textContent = standard ? t.useStandard : changing ? t.confirm : t.activate;
   form.querySelector("#open").hidden = !old && !needsKey;
   form.querySelector("#restore").hidden = !restore;
   form.querySelector("#cancel").hidden = restore || manage;
@@ -444,16 +567,16 @@ function render() {
   form.querySelector("#method-label").hidden = methods.length < 2;
   const ssh = method === "ssh", legacy = method === "legacy", password = method === "password";
   form.querySelector("#key-label").hidden = !ssh && !legacy;
-  form.querySelector("#key-label span").textContent = ssh ? "Clave privada OpenSSH Ed25519" : "Archivo de recuperación anterior";
+  form.querySelector("#key-label span").textContent = ssh ? t.privateKey : t.legacy;
   form.querySelector("#pass-label").hidden = !password && !legacy;
-  form.querySelector("#pass-label span").textContent = password ? "Contraseña de cifrado" : "Contraseña del archivo, si tiene";
+  form.querySelector("#pass-label span").textContent = password ? t.password : t.filePassword;
   form.querySelector("#repeat-label").hidden = !activate || !password;
   form.querySelector("#register").hidden = !activate || method !== "passkey";
   form.querySelector("#requirements").textContent = {
-    password: activate ? "Elige al menos 14 caracteres. No uses la contraseña de acceso. Si la olvidas, no podrás recuperar estos datos." : "Escribe la contraseña que elegiste al activar el cifrado.",
-    ssh: "Usa una clave dedicada sin contraseña. No reutilices una identidad de acceso ni publiques la clave pública.",
-    passkey: "Usa una llave compatible con PRF. Para recuperar la copia necesitarás la misma llave y el mismo dominio.",
-    legacy: "Selecciona el archivo de recuperación que guardaste en la versión anterior.",
+    password: activate ? t.choose : t.enter,
+    ssh: t.sshHelp,
+    passkey: t.passkeyHelp,
+    legacy: t.legacyHelp,
   }[method] || "";
 }
 
@@ -500,25 +623,25 @@ async function migrate(next, out) {
   for (const [file, { old, next: token, done }] of plan.files.entries()) {
     const count = Math.max(1, Math.ceil(Number(old.split(".")[1]) / block));
     for (let i = done; i < count; i++) {
-      out.textContent = "Migrando archivo " + (file + 1) + " de " + plan.files.length +
-        ": bloque " + (i + 1) + " de " + count;
+      out.textContent = t.progress.replace("{file}", file + 1).replace("{files}", plan.files.length)
+        .replace("{block}", i + 1).replace("{blocks}", count);
       const headers = { "X-TGV-Preference": "1", "X-TGV-Migration": plan.id,
         "X-TGV-Context": token, "X-TGV-Signer": signer, "X-TGV-Block": String(i) };
       const send = async (body) => {
-        if (revision !== epoch || !panel?.isConnected) throw Error("Migración interrumpida.");
+        if (revision !== epoch || !panel?.isConnected) throw Error(t.interrupted);
         const res = await fetch("/api/ui/privacy/block", { method:"POST", headers, body,
           cache:"no-store", redirect:"error" });
-        if (res.status === 401) throw Error("Abre de nuevo Preferencias y reanuda con las mismas claves.");
-        if (!res.ok) throw Error("No se pudo migrar el archivo. Se mantienen los originales.");
+        if (res.status === 401) throw Error(t.resume);
+        if (!res.ok) throw Error(t.failedMigration);
         return res;
       };
       const frame = await (await send()).arrayBuffer();
-      if (revision !== epoch) throw Error("Clave bloqueada.");
+      if (revision !== epoch) throw Error(t.locked);
       const plain = await transform(pair, "open", old, i, frame);
       const sealed = await transform(next, "seal", token, i, plain);
       const check = await transform(next, "open", token, i, sealed);
       new Uint8Array(check).fill(0);
-      if (revision !== epoch) throw Error("Clave bloqueada.");
+      if (revision !== epoch) throw Error(t.locked);
       headers["X-TGV-Signature"] = signFrame(signing, token, i, sealed);
       await send(sealed);
     }
@@ -533,13 +656,13 @@ async function call(action, body, binary = false) {
     body: binary ? body : JSON.stringify(body), cache: "no-store", redirect: "error",
   });
   if (!res.ok) throw Error({
-    400: "Comprueba los datos y la clave seleccionada.",
-    401: "Vuelve a entrar en Preferencias.",
-    403: action === "regenerate" ? "Comprueba la contraseña y usa un código nuevo del autenticador." :
-      "Comprueba la clave, la contraseña web y el segundo factor.",
-    409: "Comprueba la copia y termina las subidas pendientes.",
-    429: "Demasiados intentos. Espera un minuto.",
-  }[res.status] || "No se pudo completar la operación.");
+    400: t.checkKey,
+    401: t.refresh,
+    403: action === "regenerate" ? t.checkCode :
+      t.checkAccess,
+    409: t.checkBackup,
+    429: t.limit,
+  }[res.status] || t.failed);
   return binary && !body ? new Uint8Array(await res.arrayBuffer()) : res.json();
 }
 
@@ -556,7 +679,7 @@ function clear(key) {
 
 async function change(action, mode, next, form, migration) {
   const current = action === "unlock" ? next : active ? pair : null;
-  if (active && current?.id !== active) throw Error("Abre la clave actual antes de cambiar.");
+  if (active && current?.id !== active) throw Error(t.first);
   const revision = epoch;
   const signer = signingKey();
   const challenge = await call("challenge", {
@@ -568,9 +691,9 @@ async function change(action, mode, next, form, migration) {
     migration,
   });
   const reply = await answer(challenge, current, action === "unlock" ? null : next);
-  if (revision !== epoch) throw Error("Clave bloqueada.");
+  if (revision !== epoch) throw Error(t.locked);
   const result = await call("finish", reply);
-  if (revision !== epoch) throw Error("Clave bloqueada.");
+  if (revision !== epoch) throw Error(t.locked);
   if (pendingKey?.key === next) pendingKey = undefined;
   lock();
   if (next?.id && mode !== "standard") {
@@ -584,7 +707,7 @@ async function change(action, mode, next, form, migration) {
 }
 
 async function readKey(file, pass) {
-  if (!file || file.size > 16384) throw Error("Selecciona la clave guardada.");
+  if (!file || file.size > 16384) throw Error(t.selectKey);
   const bytes = new Uint8Array(await file.arrayBuffer());
   try {
     if (new TextDecoder().decode(bytes.slice(0, 8)) === "TGVault ")
@@ -592,10 +715,18 @@ async function readKey(file, pass) {
     if (bytes.length === 32) return { master: hex(bytes) };
     return await unlock(new TextDecoder().decode(bytes), pass);
   } catch {
-    throw Error("Frase o archivo de clave incorrectos.");
+    throw Error(t.wrongFile);
   } finally {
     bytes.fill(0);
   }
+}
+
+function factorLabels(form) {
+  const button = form.querySelector("button");
+  const action = button.value;
+  button.textContent = { enable: t.confirmCode, disable: t.disable, enroll: t.enable, regenerate: t.confirmCodes }[action];
+  form.querySelector("#regenerate").textContent = action === "regenerate" ? t.cancel : t.regenerate;
+  form.elements.code.placeholder = action === "enable" || action === "regenerate" ? t.authCode : t.code;
 }
 
 let enrollmentTimer;
@@ -606,7 +737,6 @@ function enrollment(form, setup, regenerate = false) {
   const button = form.querySelector("button");
   const toggle = form.querySelector("#regenerate");
   toggle.hidden = !settings.totp;
-  toggle.textContent = regenerate ? "Cancelar" : "Regenerar códigos de recuperación";
   form.querySelector("#replace-notice").hidden = !regenerate;
   box.hidden = !setup;
   box.querySelector("details").open = false;
@@ -614,7 +744,6 @@ function enrollment(form, setup, regenerate = false) {
   const code = form.elements.code;
   code.required = !!setup || settings.totp;
   code.hidden = !code.required;
-  code.placeholder = setup || regenerate ? "Código del autenticador" : "Código del autenticador o de recuperación";
   if (setup || regenerate) {
     code.pattern = "[0-9]{6}";
     code.inputMode = "numeric";
@@ -625,18 +754,16 @@ function enrollment(form, setup, regenerate = false) {
   if (setup) {
     img.src = "data:image/png;base64," + setup.qr;
     button.value = "enable";
-    button.textContent = "Confirmar código";
     enrollmentTimer = setTimeout(() => {
       form.reset();
       enrollment(form);
-      form.querySelector("output").textContent = "El código QR ha caducado. Vuelve a iniciar la activación.";
+      form.querySelector("output").textContent = t.expired;
     }, 300000);
   } else {
     img.removeAttribute("src");
     button.value = regenerate ? "regenerate" : settings.totp ? "disable" : "enroll";
-    button.textContent = regenerate ? "Confirmar regeneración" :
-      settings.totp ? "Desactivar verificación en dos pasos" : "Activar verificación en dos pasos";
   }
+  factorLabels(form);
 }
 
 function account(form) {
@@ -661,7 +788,7 @@ function account(form) {
       const body = credentials(form);
       if (action === "password") {
         if (form.elements.next.value !== form.elements.repeat.value || form.elements.next.value.length < 12)
-          throw Error("Repite la contraseña nueva de 12 a 256 caracteres.");
+          throw Error(t.repeatLogin);
         body.new_password = form.elements.next.value;
       }
       const result = await call(action, body);
@@ -683,15 +810,15 @@ function account(form) {
       form.reset();
       enrollment(form);
       if (result.codes) {
-        if (action === "regenerate") out.textContent = "Códigos renovados. Los anteriores ya no funcionan.";
+        if (action === "regenerate") out.textContent = t.renewed;
         form.querySelector("#recovery [role=status]").textContent = "";
         form.querySelector("#recovery output").value = result.codes.join("\n");
       } else {
-        out.textContent = "Verificación en dos pasos desactivada.";
+        out.textContent = t.disabled;
       }
       await policy();
     } catch (err) {
-      out.textContent = err.message;
+      out.textContent = errorText(err);
     } finally {
       button.disabled = false;
       if (toggle) toggle.disabled = false;
@@ -712,19 +839,19 @@ function sessions(node) {
   list.replaceChildren();
   for (const session of settings.sessions) {
     const row = document.createElement("p");
-    row.textContent = (session.current ? "Esta sesión" : "Sesión") + ": " +
-      (session.started ? new Date(session.started * 1000).toLocaleString() : "Anterior") + ". Última actividad: " +
-      (session.seen ? new Date(session.seen * 1000).toLocaleString() : "desconocida") + " ";
+    row.textContent = (session.current ? t.thisSession : t.session) + ": " +
+      (session.started ? dateTime(session.started) : t.previous) + ". " + t.seen + ": " +
+      (session.seen ? dateTime(session.seen) : t.unknown) + " ";
     if (!session.current) {
       const revoke = document.createElement("button");
       revoke.type = "button";
-      revoke.textContent = "Cerrar sesión";
+      revoke.textContent = t.logout;
       revoke.onclick = async () => {
         try {
           await call("revoke", { sid: session.sid });
           await policy();
         } catch (err) {
-          warn(err.message);
+          warn(errorText(err));
         }
       };
       row.append(revoke);
@@ -738,11 +865,19 @@ async function mount(stack) {
   panel = node;
   settings = undefined;
   node.innerHTML = markup;
+  translate(node);
+  node.addEventListener("invalid", e => e.target.setCustomValidity(
+    e.target.validity.patternMismatch ? t.sixDigits : t.required
+  ), true);
+  node.addEventListener("input", e => e.target.setCustomValidity?.(""));
   node.inert = true;
   stack.prepend(node);
   const form = node.querySelector("#security-mode"),
     out = form.querySelector("output");
   const { key, pass, repeat } = form.elements;
+  const filename = key.nextElementSibling;
+  key.onchange = () => { filename.textContent = key.files[0]?.name || ""; };
+  form.onreset = () => { filename.textContent = ""; };
   const sync = node.querySelector("[name=index_sync]");
   sync.onchange = async () => {
     sync.disabled = true;
@@ -752,7 +887,7 @@ async function mount(stack) {
     } catch (err) {
       sync.checked = !sync.checked;
       sync.disabled = false;
-      node.querySelector("#index-time").textContent = err.message;
+      node.querySelector("#index-time").textContent = errorText(err);
     }
   };
   account(node.querySelector("#change-password"));
@@ -762,21 +897,22 @@ async function mount(stack) {
   node.querySelector("#copy-codes").onclick = async () => {
     try {
       await navigator.clipboard.writeText(codes.value);
-      status.textContent = "Códigos copiados.";
+      status.textContent = t.copied;
     } catch {
       window.getSelection().selectAllChildren(codes);
-      status.textContent = "Copia los códigos seleccionados manualmente.";
+      status.textContent = t.copyManually;
     }
   };
   node.querySelector("#download-codes").onclick = () => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([codes.value], { type: "text/plain;charset=utf-8" }));
-    link.download = "tgvault-codigos-de-recuperacion.txt";
+    link.download = "TGVault-" + t.codes + ".txt";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
   const fields = form.elements;
   const hideSecrets = () => {
+    filename.textContent = "";
     for (const input of form.querySelectorAll('input[type="password"],input[type="file"]')) input.value = "";
   };
   const cancel = () => showPage("", false);
@@ -814,35 +950,35 @@ async function mount(stack) {
     for (const button of buttons) button.disabled = true;
     let next;
     try {
-      if (!channelReady || !window.isSecureContext) throw Error("Abre TGVault por HTTPS o en localhost y recarga.");
+      if (!channelReady || !window.isSecureContext) throw Error(t.https);
       if (pendingKey && op === "activate") {
         next = pendingKey.key;
       } else if (op === "activate" && mode === "standard") {
         next = null;
       } else if (method === "password") {
         if (op === "activate") {
-          if (pass.value !== repeat.value) throw Error("Las contraseñas de cifrado no coinciden.");
-          if (pass.value === fields.password.value) throw Error("Elige una contraseña distinta de la de acceso.");
+          if (pass.value !== repeat.value) throw Error(t.mismatch);
+          if (pass.value === fields.password.value) throw Error(t.distinct);
         }
         next = await passwordKey(pass.value, op === "restore" ? archive.instance : settings.index_id);
       } else if (method === "passkey") {
         if (!window.PublicKeyCredential || !navigator.credentials)
-          throw Error("Este navegador no admite llaves de acceso. Usa SSH.");
+          throw Error(t.unsupported);
         next = await passkey((op === "activate" || op === "stage") && fields.register.checked);
       } else {
         const file = key.files[0];
         if (method === "ssh" && (!file || file.size > 16384 ||
             !(await file.text()).trim().startsWith("-----BEGIN OPENSSH PRIVATE KEY-----")))
-          throw Error("Selecciona una clave privada OpenSSH Ed25519.");
+          throw Error(t.selectSSH);
         next = await readKey(file, pass.value);
-        if (method === "ssh" && next.method !== "ssh") throw Error("Selecciona una clave SSH.");
+        if (method === "ssh" && next.method !== "ssh") throw Error(t.selectSSH);
       }
-      if (revision !== epoch || !node.isConnected || mode !== node.dataset.page) throw Error("Operación cancelada.");
+      if (revision !== epoch || !node.isConnected || mode !== node.dataset.page) throw Error(t.cancelled);
       if (op === "stage") {
-        if (next.id === active) throw Error("Selecciona una clave diferente.");
+        if (next.id === active) throw Error(t.different);
         const job = await migrate(next, out);
         if (revision !== epoch || !node.isConnected || mode !== node.dataset.page)
-          throw Error("Migración interrumpida.");
+          throw Error(t.interrupted);
         pendingKey = { key: next, job };
         out.textContent = "";
         return;
@@ -859,7 +995,7 @@ async function mount(stack) {
         return;
       }
       if (op === "open") {
-        if (!next.id) throw Error("Esta clave solo sirve para restaurar la base de datos.");
+        if (!next.id) throw Error(t.restoreOnly);
         if (next.id === active) {
           await change("unlock", settings.mode, next, form);
         } else if (mode.startsWith("old-")) {
@@ -867,28 +1003,24 @@ async function mount(stack) {
           await watchSession();
           pair = next;
           delete pair.master;
-        } else throw Error("La clave o contraseña no corresponde al modo activo.");
+        } else throw Error(t.wrongMode);
         if (mode.startsWith("old-") || mode === settings.mode) cancel();
         else {
           form.reset();
           render();
         }
       } else if (op === "activate") {
-        if (next?.id === active) throw Error("Ya estás usando esta clave.");
+        if (next?.id === active) throw Error(t.same);
         const job = pendingKey?.job;
         await change("activate", mode, next, form, job);
         cancel();
-        node.querySelector("#result").textContent = job ?
-          "Migración local terminada. Espera a que se confirmen los envíos y la copia en Telegram." :
-          "Cambio guardado. Se aplicará a las próximas subidas y ediciones.";
+        node.querySelector("#result").textContent = job ? t.migrated : t.saved;
         const notice = node.querySelector("#result");
         const message = notice.textContent;
         setTimeout(() => { if (notice.textContent === message) notice.textContent = ""; }, 5500);
       }
     } catch (err) {
-      out.textContent = err.name === "NotAllowedError" ? "No se pudo abrir la llave o se canceló la operación." :
-        err.name === "SecurityError" ? "Usa el mismo dominio HTTPS o localhost para la llave de acceso." :
-        err.name === "OperationError" ? "La clave o la contraseña no es correcta." : err.message;
+      out.textContent = errorText(err);
     } finally {
       if (next !== pair && next !== pendingKey?.key) clear(next);
       hideSecrets();
@@ -907,24 +1039,24 @@ async function mount(stack) {
     node.inert = false;
     if (node === panel) showPage(new URL(location.href).searchParams.get("security"), false);
   } catch (err) {
-    node.querySelector("#result").textContent = err.message;
+    node.querySelector("#result").textContent = errorText(err);
   }
 }
 
-// The original Preferences tab contains two Platform toggle groups.
 function showFactor() {
   const password = document.getElementById("password");
-  if (!password || !totp || document.getElementById("tgv-code")) return;
+  if (!password || !totp || document.getElementById("tgv-code") || !t) return;
   const code = document.createElement("input");
   code.type = "password";
   code.autocomplete = "one-time-code";
-  code.placeholder = "Código del autenticador o de recuperación";
+  code.placeholder = t.code;
   code.id = "tgv-code";
   code.style.cssText = "width:100%;padding:16px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit";
   password.closest(".MuiFormControl-root")?.after(code);
 }
 
-const watch = new MutationObserver(() => {
+function updatePanel() {
+  if (!t) return;
   showFactor();
   if (panel && !panel.isConnected) {
     clearTimeout(enrollmentTimer);
@@ -933,8 +1065,9 @@ const watch = new MutationObserver(() => {
     panel = undefined;
   }
   for (const badge of document.querySelectorAll("[data-rect-id] .MuiChip-label")) {
-    const id = /^(?:Máxima|Aumentada|Privado anterior): ([a-f0-9]{8})$/.exec(badge.textContent);
-    if (id) badge.dataset.tgvState = pair?.id.startsWith(id[1]) ? "Abierto" : "Bloqueado";
+    const id = /: ([a-f0-9]{8})$/.exec(badge.textContent);
+    if (!id || ![t.maximum, t.enhanced, t.oldPrivate].includes(badge.textContent.slice(0, id.index))) continue;
+    badge.dataset.tgvState = pair?.id.startsWith(id[1]) ? t.opened : t.locked;
   }
   if (
     location.pathname !== "/settings" ||
@@ -943,8 +1076,8 @@ const watch = new MutationObserver(() => {
   )
     return;
   const stack = document
-    .querySelector('.MuiContainer-root [aria-label="Platform"]')
+    .querySelector('.MuiContainer-root [data-tgv-theme]')
     ?.closest(".MuiStack-root");
   if (stack) mount(stack);
-});
-watch.observe(document.body, { subtree: true, childList: true });
+}
+new MutationObserver(updatePanel).observe(document.body, { subtree: true, childList: true });

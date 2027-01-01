@@ -62,6 +62,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     entry = next(
                         p for p in resources if "/index-" in p and p.endswith(".js")
                     )
+                    assert f'<script type="module" crossorigin src="{entry}"' in html
                     prefix = entry.rsplit("/", 1)[0]
                     assert prefix not in ("/assets", "/assets/tgvault-v1")
                     editor = next(

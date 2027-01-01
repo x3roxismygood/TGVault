@@ -122,7 +122,11 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         if mobile:
             bar = await page.locator("header").bounding_box()
             assert bar["y"] + bar["height"] == 844
-            await page.locator('header button[aria-label="open drawer"]').tap()
+            await (
+                page.locator("header")
+                .get_by_role("button", name=labels["tgvault"]["menu"], exact=True)
+                .tap()
+            )
             menu = page.locator('.MuiPopover-paper:has(img[src^="/brand/"])')
             await menu.wait_for()
             await playwright.expect(menu).to_have_css("opacity", "1")
@@ -266,9 +270,7 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await (await picker.value).set_files([])
 
         await page.goto(url + "/settings?tab=preference")
-        backup = page.get_by_role(
-            "checkbox", name="Sincronizar la base de datos en Mensajes guardados"
-        )
+        backup = page.get_by_role("checkbox", name=labels["tgvault"]["sync"])
         await playwright.expect(backup).to_be_enabled()
         assert await backup.is_checked()
         async with page.expect_response("**/api/ui/privacy") as saved:
@@ -288,6 +290,21 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
                 == method
             )
             await page.locator("#back").click()
+
+        other = "en-US" if language == "es-ES" else "es-ES"
+        messages = await page.request.get(f"{url}/locales/{other}/application.json")
+        translated = (await messages.json())["tgvault"]
+        await page.get_by_role("combobox").first.click()
+        async with page.expect_response("**/user/setting") as changed:
+            await page.locator(f'[role=option][data-value="{other}"]').click()
+        assert (await (await changed.value).json())["code"] == 0
+        heading = page.locator("tgv-privacy h2:visible")
+        await playwright.expect(heading).to_have_text(translated["title"])
+        await playwright.expect(
+            page.locator("#change-password [name=next]")
+        ).to_have_attribute("placeholder", translated["newPassword"])
+        await page.reload()
+        await playwright.expect(heading).to_have_text(translated["title"])
         assert not errors
         await browser.close()
 

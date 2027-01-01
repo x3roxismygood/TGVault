@@ -1,0 +1,127 @@
+{
+  "editor": {
+    "sideBySide": "Elkarren ondoan",
+    "blocks": "Blokeak",
+    "lists": "Zerrendak",
+    "insert": "Txertatu",
+    "error": "Editoreak ezin izan du eragiketa amaitu.",
+    "uploadUnavailable": "Ezin da irudirik igo."
+  },
+  "frontmatterEditor": {
+    "title": "Editatu dokumentuaren hasierako metadatuak",
+    "key": "Gakoa",
+    "value": "Balioa",
+    "addEntry": "Gehitu sarrera"
+  },
+  "dialogControls": {
+    "save": "Gorde",
+    "cancel": "Utzi"
+  },
+  "uploadImage": {
+    "uploadFile": "Igo fitxategia",
+    "pasteLink": "edo itsatsi esteka",
+    "uploading": "Igotzen…",
+    "invalidUrl": "Irudiaren URL baliogabea edo bateraezina.",
+    "emptyImage": "Irudia ezarri gabe",
+    "dialogTitle": "Igo irudia",
+    "uploadInstructions": "Igo irudia gailutik:",
+    "addViaUrlInstructions": "Edo gehitu irudia URL edo bide erlatibo batetik (uneko fitxategiarekiko):",
+    "autoCompletePlaceholder": "Hautatu edo itsatsi irudiaren URLa",
+    "addViaUrlInstructionsNoUpload": "Irudiaren URLa:",
+    "alt": "Ordezko testua:",
+    "title": "Izenburua:"
+  },
+  "imageEditor": {
+    "deleteImage": "Ezabatu irudia",
+    "editImage": "Editatu irudia"
+  },
+  "createLink": {
+    "url": "URL",
+    "urlPlaceholder": "Hautatu edo itsatsi URLa",
+    "title": "Izenburua",
+    "saveTooltip": "Ezarri URLa",
+    "cancelTooltip": "Utzi aldaketa"
+  },
+  "linkPreview": {
+    "open": "Ireki {{url}} leiho berrian",
+    "edit": "Editatu esteka",
+    "copyToClipboard": "Kopiatu arbelean",
+    "copied": "Kopiatuta!",
+    "remove": "Kendu esteka"
+  },
+  "table": {
+    "deleteTable": "Ezabatu taula",
+    "columnMenu": "Zutabearen menua",
+    "textAlignment": "Testuaren lerrokatzea",
+    "alignLeft": "Lerrokatu ezkerrean",
+    "alignCenter": "Lerrokatu erdian",
+    "alignRight": "Lerrokatu eskuinean",
+    "insertColumnLeft": "Txertatu zutabea ezkerrean",
+    "insertColumnRight": "Txertatu zutabea eskuinean",
+    "deleteColumn": "Ezabatu zutabe hau",
+    "rowMenu": "Errenkadaren menua",
+    "insertRowAbove": "Txertatu errenkada gainean",
+    "insertRowBelow": "Txertatu errenkada azpian",
+    "deleteRow": "Ezabatu errenkada hau"
+  },
+  "toolbar": {
+    "blockTypes": {
+      "paragraph": "Paragrafoa",
+      "quote": "Aipua",
+      "heading": "{{level}}. mailako izenburua"
+    },
+    "blockTypeSelect": {
+      "selectBlockTypeTooltip": "Hautatu bloke mota",
+      "placeholder": "Bloke mota"
+    },
+    "toggleGroup": "Aldatu taldea",
+    "removeBold": "Kendu letra lodia",
+    "bold": "Lodia",
+    "removeItalic": "Kendu etzana",
+    "italic": "Etzana",
+    "underline": "Kendu azpimarra",
+    "removeUnderline": "Azpimarra",
+    "removeInlineCode": "Kendu kode-formatua",
+    "inlineCode": "Lerro barruko kodea",
+    "link": "Sortu esteka",
+    "richText": "Testu aberastua",
+    "diffMode": "Aldeen ikuspegia",
+    "source": "Iturburu modua",
+    "admonition": "Txertatu abisua",
+    "codeBlock": "Txertatu kode-blokea",
+    "editFrontmatter": "Editatu hasierako metadatuak",
+    "insertFrontmatter": "Txertatu hasierako metadatuak",
+    "image": "Txertatu irudia",
+    "insertSandpack": "Txertatu Sandpack",
+    "table": "Txertatu taula",
+    "thematicBreak": "Txertatu banalerroa",
+    "bulletedList": "Buletdun zerrenda",
+    "numberedList": "Zenbakidun zerrenda",
+    "checkList": "Kontrol-zerrenda",
+    "deleteSandpack": "Ezabatu kode-bloke hau",
+    "undo": "Desegin {{shortcut}}",
+    "redo": "Berregin {{shortcut}}",
+    "superscript": "Goi-indizea",
+    "subscript": "Azpiindizea",
+    "strikethrough": "Marratua",
+    "removeSubscript": "Kendu azpiindizea",
+    "removeSuperscript": "Kendu goi-indizea",
+    "removeStrikethrough": "Kendu marratua"
+  },
+  "admonitions": {
+    "note": "Oharra",
+    "tip": "Aholkua",
+    "danger": "Arriskua",
+    "info": "Informazioa",
+    "caution": "Kontuz",
+    "changeType": "Hautatu abisu mota",
+    "placeholder": "Abisu mota"
+  },
+  "codeBlock": {
+    "language": "Kode-blokearen lengoaia",
+    "selectLanguage": "Hautatu kode-blokearen lengoaia"
+  },
+  "contentArea": {
+    "editableMarkdown": "Markdown editagarria"
+  }
+}

@@ -18,7 +18,8 @@ test("worker decrypts cross-part ranges only while unlocked", async () => {
   const client = {
     async postMessage(data, [port]) {
       const { action, index, buffer, context } = data;
-      if (action === "matches") port.postMessage(!locked);
+      if (action === "warning") port.postMessage("Desbloquea la clave");
+      else if (action === "matches") port.postMessage(!locked);
       else port.postMessage(await transform(pair, action, context, index, buffer));
       port.close();
     },
@@ -60,5 +61,7 @@ test("worker decrypts cross-part ranges only while unlocked", async () => {
   assert.deepEqual([...new Uint8Array(await result.arrayBuffer())], [1, 2, 3, 4]);
   assert.equal((await read("bytes=" + size + "-")).status, 416);
   locked = true;
-  assert.equal((await read(span)).status, 423);
+  const blocked = await read(span);
+  assert.equal(blocked.status, 423);
+  assert.equal(await blocked.text(), "Desbloquea la clave");
 });

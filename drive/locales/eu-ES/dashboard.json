@@ -1,0 +1,27 @@
+{
+  "task": {
+    "remoteDownload": "Urruneko deskarga"
+  },
+  "nav": {
+    "summary": "Laburpena",
+    "settings": "Ezarpenak",
+    "fileSystem": "Fitxategi-sistema",
+    "storagePolicy": "Biltegiratze-politika",
+    "nodes": "Nodoak",
+    "groups": "Taldeak",
+    "users": "Erabiltzaileak",
+    "events": "Gertaerak",
+    "abuseReport": "Abusu-salaketak",
+    "entities": "Entitateak",
+    "shares": "Partekatzeak",
+    "tasks": "Zereginak",
+    "files": "Fitxategiak",
+    "oauthClients": "OAuth bezeroak"
+  },
+  "vas": {
+    "orders": "Eskaerak"
+  },
+  "pro": {
+    "promotion": "Erabili <0>{{code}}</0> kodea erostean <1>-% {{discount}}</1> deskontua lortzeko."
+  }
+}

@@ -4,8 +4,15 @@
   const header = "X-TGV-Context";
   const sealed = { "X-TGV-Sealed": "1" };
   const pattern = /^v[12]\.(\d+)\.([a-f0-9]{64})\.[a-f0-9]{32}$/;
-  const locked = "Desbloquea la clave correcta en Ajustes → Preferencias.";
-  const failure = (msg = locked) => Response.json({ code: 400, msg, data: null });
+  async function warning(event, key) {
+    const client = event.clientId ? await self.clients.get(event.clientId) :
+      (await self.clients.matchAll({ type: "window" }))[0];
+    return client ? ask(client, "warning", key).catch(() => "TGVault") : "TGVault";
+  }
+
+  async function failure(event, key) {
+    return Response.json({ code: 400, msg: await warning(event, key), data: null });
+  }
 
   self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
   self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -18,12 +25,12 @@
       const pair = new MessageChannel();
       const timer = setTimeout(() => {
         pair.port1.close();
-        reject(new Error("Tiempo agotado"));
+        reject(new Error());
       }, 30000);
       pair.port1.onmessage = ({ data }) => {
         clearTimeout(timer);
         pair.port1.close();
-        if (data === null) reject(new Error(locked));
+        if (data === null) reject(new Error());
         else resolve(data);
       };
       client.postMessage(
@@ -42,7 +49,7 @@
   async function send(event, path, chunk) {
     const req = event.request;
     const client = await self.clients.get(event.clientId);
-    if (!client) return failure();
+    if (!client) return failure(event);
     const headers = new Headers(req.headers);
     if (path === "/api/v4/file/create") {
       const file = await req.clone().json();
@@ -56,7 +63,7 @@
       const reply = await plan.clone().json();
       if (reply.code !== 0) return plan;
       const token = reply.data.session_id;
-      if (!pattern.test(token)) return failure();
+      if (!pattern.test(token)) return failure(event);
       const sealed = await ask(client, "seal", token, 0, new ArrayBuffer(0));
       setSignature(headers, sealed);
       const res = await fetch(url + "/" + token + "/0", { method: "POST", headers, body: sealed.frame });
@@ -77,7 +84,7 @@
       context = chunk[1];
       index = Number(chunk[2]);
       if (!pattern.test(context)) {
-        if (await ask(client, "active")) return failure("Reinicia la subida con el cifrado activado.");
+        if (await ask(client, "active")) return failure(event, "restart");
         return fetch(req.url, { method: req.method, headers, body, signal: req.signal });
       }
       headers.set("X-TGV-Sealed", "1");
@@ -91,10 +98,10 @@
       context = plan.data;
       index = 0;
       if (!context) {
-        if (await ask(client, "active")) return failure();
+        if (await ask(client, "active")) return failure(event);
         return fetch(req.url, { method: req.method, headers, body, signal: req.signal });
       }
-      if (!pattern.test(context)) return failure();
+      if (!pattern.test(context)) return failure(event);
       headers.set(header, context);
     }
     const signed = await ask(client, "seal", context, index, body);
@@ -204,13 +211,13 @@
       (method === "PUT" && ["/api/v4/file/upload", "/api/v4/file/content"].includes(path))
     ) {
       event.stopImmediatePropagation();
-      event.respondWith(send(event, path, chunk).catch(() => failure()));
+      event.respondWith(send(event, path, chunk).catch(() => failure(event)));
     } else if (path.startsWith("/private/") && ["GET", "HEAD"].includes(method)) {
       event.stopImmediatePropagation();
       event.respondWith(
         receive(event).catch(
-          () =>
-            new Response(locked, {
+          async () =>
+            new Response(await warning(event), {
               status: 423,
               headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
             }),

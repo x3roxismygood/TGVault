@@ -29,7 +29,7 @@ async function backupKey(pass, salt) {
 }
 
 export async function generate(pass) {
-  if (pass.length < 14) throw Error("Usa una frase de al menos 14 caracteres.");
+  if (pass.length < 14) throw Error("minimum");
   const secret = random(32),
     iv = random(12),
     salt = random(16);
@@ -92,7 +92,7 @@ function keyPair(seed, method) {
 }
 
 export async function passwordKey(password, instance) {
-  if ([...password].length < 14) throw Error("Usa al menos 14 caracteres.");
+  if ([...password].length < 14) throw Error("minimum");
   const input = text(password);
   try {
     const secret = await argon2idAsync(input, raw(instance), { t: 3, p: 4, m: 65536, dkLen: 32 });
@@ -112,7 +112,7 @@ export async function passwordKey(password, instance) {
 export async function passkey(create, provider = navigator.credentials) {
   const first = text("TGVault/passkey/v1");
   const extensions = { prf: { eval: { first } } };
-  const unsupported = "Esta llave o navegador no admite PRF. Usa otra llave compatible o una clave SSH.";
+  const unsupported = "PRF";
   const allowCredentials = [];
   if (create) {
     const name = "TGVault " + hex(random(4));
@@ -197,7 +197,7 @@ const recovery = text("TGVault recovery v1\n");
 const masterHeader = text("TGVault master.key v1\n");
 
 async function protect(header, data, pass, seal) {
-  if ([...pass].length < 14) throw Error("Usa al menos 14 caracteres.");
+  if ([...pass].length < 14) throw Error("minimum");
   const salt = seal ? random(16) : data.subarray(0, 16);
   const iv = seal ? random(12) : data.subarray(16, 28);
   const key = await argon2idAsync(text(pass), salt, { t: 3, p: 4, m: 65536, dkLen: 32 });
@@ -265,10 +265,10 @@ export async function restore(pair, archive) {
   const { info } = archiveInfo(archive);
   let body;
   if (info) {
-    if (hex(info.slice(-32)) !== pair.id) throw Error("La copia requiere otra clave.");
+    if (hex(info.slice(-32)) !== pair.id) throw Error("otherKey");
     body = await unseal(pair, archive.subarray(info.length), info);
   } else {
-    if (!pair.master) throw Error("Abre la copia de recuperación de la base de datos.");
+    if (!pair.master) throw Error("openBackup");
     body = raw(pair.master);
   }
   const payload = concatBytes(text("TGVault restore\n"), body);

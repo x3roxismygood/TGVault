@@ -33,7 +33,7 @@ from .backup import (
     restore_index,
     sealed_header,
 )
-from .browser import ASSET_PREFIX, LINK_UPGRADE, read_asset, refresh_ui
+from .browser import ASSET_PREFIX, LINK_UPGRADE, LOCALES, read_asset, refresh_ui
 from .catalog import (
     BLOCK,
     LEGACY_SCHEME,
@@ -62,6 +62,7 @@ from .files import (
     upload,
 )
 from .gateway import Gateway, sha
+from .i18n import LANGUAGES, error_message, label, language
 from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
 
 DESCRIPTION = "Tus archivos en Telegram"
@@ -193,7 +194,8 @@ async def setup(
 
 def reply(data=None, code=0, msg=""):
     return web.json_response(
-        {"code": code, "data": data, "msg": msg}, headers={"Cache-Control": "no-store"}
+        {"code": code, "data": data, "msg": error_message(msg)},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -236,6 +238,10 @@ class UI:
         self.site = meta(self.db, "site")
         self.index = assets.read("index.html").replace(
             b"/assets/", b"/" + ASSET_PREFIX.encode()
+        )
+        # El módulo inicia las traducciones y necesita que vault.js ya esté cargado.
+        self.index = self.index.replace(
+            b'<script async type="module"', b'<script type="module"', 1
         )
         self.index = self.index.replace(b"<head>", b"<head>" + LINK_UPGRADE.encode(), 1)
         for key, value in {
@@ -300,7 +306,7 @@ class UI:
             "language": meta(self.db, "language", "es-ES"),
             "group": {
                 "id": "personal",
-                "name": "Personal",
+                "name": label("personal"),
                 "permission": flags(12),
                 "trash_retention": 0,
             },
@@ -395,6 +401,10 @@ class UI:
     @web.middleware
     async def guard(self, request, handler):
         req = request
+        locale = req.headers.get("X-TGV-Language")
+        if locale not in LANGUAGES:
+            locale = meta(self.db, "language", "es-ES")
+        language.set(locale if locale in LANGUAGES else "es-ES")
         peer = ip_address(req.remote or "0.0.0.0")
         forwarded = peer in self.proxies
         proto = (
@@ -436,13 +446,13 @@ class UI:
                 ("/api/v4/file", "/content/", "/private/", "/api/ui/privacy")
             )
         ):
-            raise web.HTTPForbidden(text="Abre TGVault por HTTPS.")
+            raise web.HTTPForbidden(text=label("https"))
         if (
             meta(self.db, "restore_pending")
             and req.path.startswith("/api/v4/file")
             and req.method not in ("GET", "HEAD")
         ):
-            raise web.HTTPConflict(text="Hay una restauración pendiente.")
+            raise web.HTTPConflict(text=label("pendingRestore"))
         return await handler(req)
 
     async def restore(self, req):
@@ -485,9 +495,7 @@ class UI:
                 install_index(root, db, plain, key, msg, digest, sealed=sealed)
                 self.gw.load_key()
             except (InvalidTag, ValueError, TypeError, KeyError, *DB_ERRORS):
-                raise web.HTTPBadRequest(
-                    text="Clave o base de datos incorrecta"
-                ) from None
+                raise web.HTTPBadRequest(text=label("badBackup")) from None
             self.privacy.challenges.clear()
             self.privacy.signers.clear()
             path.unlink(missing_ok=True)
@@ -688,7 +696,9 @@ class UI:
                             data.get("code", ""),
                         )
                     except web.HTTPTooManyRequests:
-                        return reply(None, 429, "Demasiados intentos. Espera un minuto")
+                        return reply(
+                            None, 429, "Demasiados intentos. Espera un minuto."
+                        )
                     if not valid:
                         return reply(
                             None,
@@ -764,7 +774,7 @@ class UI:
     async def files(self, req, op, sid):
         db = self.db
         if meta(db, "mode") in ("enhanced", "maximum") and not meta(db, "recipient"):
-            raise web.HTTPConflict(text="Falta la clave de la cuenta")
+            raise web.HTTPConflict(text=label("missingKey"))
         if op == "GET user/me" or op == "GET user/info/owner":
             return self.user()
         if op == "PUT user/setting/avatar":
@@ -887,7 +897,7 @@ class UI:
                 and (sid, req.headers.get("X-TGV-Signer")) not in self.privacy.signers
             ):
                 raise ValueError(
-                    "Desbloquea la clave de cifrado en Ajustes → Preferencias"
+                    "Desbloquea la clave de cifrado en Ajustes → Preferencias."
                 )
             return create_session(
                 db, data, recipient, client=sid, receiving=self.gw.receiving
@@ -901,9 +911,7 @@ class UI:
                 with db:
                     return describe(db, create(db, parent, name)["id"], scheme=scheme)
             if meta(db, "recipient"):
-                raise web.HTTPForbidden(
-                    text="El archivo vacío debe cifrarse en el navegador"
-                )
+                raise web.HTTPForbidden(text=label("emptyEncrypted"))
             uid = create_session(
                 db,
                 {"uri": data["uri"], "size": 0},
@@ -936,6 +944,12 @@ class UI:
         if op == "PATCH user/setting":
             with db:
                 for k in ("nick", "language"):
+                    if (
+                        k == "language"
+                        and "language" in data
+                        and data[k] not in LANGUAGES
+                    ):
+                        raise ValueError("Petición inválida")
                     if k in data and isinstance(data[k], str):
                         set_meta(db, k, data[k][:64])
                 if "new_password" in data:
@@ -1019,9 +1033,7 @@ class UI:
             if not req.get(SAFE):
                 raise web.HTTPForbidden()
             if req.headers.get("X-TGV-Sealed") != "1":
-                raise web.HTTPForbidden(
-                    text="Abre TGVault y desbloquea tu clave en Preferencias."
-                )
+                raise web.HTTPForbidden(text=label("unlock"))
             headers["X-TGV-Context"] = token
         if req.method == "GET":
             self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
@@ -1056,7 +1068,7 @@ class UI:
                 {
                     "name": "TGVault",
                     "short_name": "TGVault",
-                    "description": DESCRIPTION,
+                    "description": label("description"),
                     "background_color": "#171A1F",
                     "theme_color": "#171A1F",
                     "start_url": "/",
@@ -1071,7 +1083,7 @@ class UI:
                     ],
                 }
             )
-        if name not in self.assets.NameToInfo:
+        if name not in self.assets.NameToInfo and name not in LOCALES:
             if name.startswith(("assets/", "static/", "locales/", "api/", "brand/")):
                 raise web.HTTPNotFound()
             path = req.path.rstrip("/").lower()

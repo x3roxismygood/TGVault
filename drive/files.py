@@ -26,6 +26,7 @@ from .catalog import (
 )
 from .database import INTEGRITY_ERRORS
 from .gateway import sha
+from .i18n import label
 from .privacy import CONTEXT, context
 from .privacy import overhead as frame_size
 
@@ -55,7 +56,13 @@ VIEWERS = [
     {
         "type": "builtin",
         "id": k,
-        "display_name": k.title(),
+        "display_name": {
+            "image": "fileManager.imageViewer",
+            "pdf": "fileManager.pdfViewer",
+            "music": "fileManager.musicPlayer",
+            "video": "tgvault.video",
+            "monaco": "fileManager.monacoEditor",
+        }[k],
         "exts": v.split(),
         "icon": "",
     }
@@ -187,16 +194,18 @@ def describe(
     if not row["folder"]:
         attrs["thumb:disabled"] = ""
         attrs["tgv:mode"] = row["mode"] or "unknown"
-        protection = {
-            "standard": "Estándar",
-            "enhanced": "Aumentada",
-            "maximum": "Máxima",
-            "inherited": "Cifrado anterior",
-        }.get(row["mode"], "Desconocido")
+        mode = row["mode"]
+        protection = label(
+            mode
+            if mode in ("standard", "enhanced", "maximum")
+            else "oldEncryption"
+            if mode == "inherited"
+            else "unknown"
+        )
         if row["context"]:
             attrs["tgv:recipient"] = row["context"].split(".")[2]
             if row["mode"] == "inherited":
-                protection = "Privado anterior"
+                protection = label("oldPrivate")
             protection += ": " + attrs["tgv:recipient"][:8]
         else:
             attrs.pop("tgv:recipient", None)

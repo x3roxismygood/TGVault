@@ -2,49 +2,55 @@
 
 import json
 import re
+from pathlib import Path
 
 from aiohttp import web
 
 from .catalog import LEGACY_SCHEME
+from .i18n import LANGUAGES, label, language
 
 FRONTEND = {"name": "tgvault", "version": "4.20.0"}
 
 # El módulo principal también se importa desde otros módulos. Todos deben
 # compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
-ASSET_PREFIX = "assets/tgvault-v5/"
-
-DELETE_HELP = {
-    "es-ES": {
-        "trashRetention": "Puedes restaurar los archivos desde la papelera hasta que los elimines definitivamente.",
-        "skipSoftDeleteDes": "Omite la papelera. No podrás recuperar estos elementos desde TGVault.",
-        "unlinkOnlyDes": "Elimina los elementos de TGVault y conserva sus bloques en Mensajes guardados, incluso si ejecutas la purga.",
-    },
-    "en-US": {
-        "trashRetention": "You can restore files from the trash until you permanently delete them.",
-        "skipSoftDeleteDes": "Skip the trash. You won't be able to restore these items in TGVault.",
-        "unlinkOnlyDes": "Remove the items from TGVault but keep their blocks in Saved Messages, even after a purge.",
-    },
+ASSET_PREFIX = "assets/tgvault-v6/"
+LOCALES = {
+    "locales/" + path.parent.name + "/" + path.name: path.read_bytes()
+    for path in Path(__file__).with_name("locales").glob("*/*.json")
 }
 
 
 def read_asset(assets, name):
     if name == "version.json":
         return json.dumps(FRONTEND).encode()
-    content = assets.read(name)
+    content = LOCALES[name] if name in LOCALES else assets.read(name)
     if name.startswith("locales/") and name.endswith("/application.json"):
         labels = json.loads(content)
-        language = name.split("/")[1]
-        if language == "es-ES":
-            labels["fileManager"].update(
-                dropFileHere="Aún no hay archivos",
-                uploadFile="Subir archivo",
-                upload="Subir",
-                retry="Reintentar",
-            )
-        if language in DELETE_HELP:
-            labels["modals"].update(DELETE_HELP[language])
-        else:
-            labels["modals"]["trashRetention"] = DELETE_HELP["en-US"]["trashRetention"]
+        locale = name.split("/")[1]
+        messages = LANGUAGES[locale]
+        labels["tgvault"] = {
+            k: v for k, v in messages.items() if k not in ("application", "markdown")
+        }
+        labels["fileManager"].update(
+            dropFileHere=messages["empty"],
+            uploadFile=messages["uploadFile"],
+            upload=messages["upload"],
+            retry=messages["retry"],
+        )
+        for key in ("trashRetention", "skipSoftDeleteDes", "unlinkOnlyDes"):
+            labels["modals"][key] = messages[key]
+        for group, values in messages.get("application", {}).items():
+            labels.setdefault(group, {}).update(values)
+        content = json.dumps(labels, ensure_ascii=False).encode()
+    elif name.startswith("locales/") and name.endswith("/common.json"):
+        labels = json.loads(content)
+        errors = labels["errors"]
+        errors["50005"] = errors["50005"].removesuffix(" ({{message}})")
+        content = json.dumps(labels, ensure_ascii=False).encode()
+    elif name.startswith("locales/") and name.endswith("/markdown_editor.json"):
+        labels = json.loads(content)
+        for group, values in LANGUAGES[name.split("/")[1]].get("markdown", {}).items():
+            labels.setdefault(group, {}).update(values)
         content = json.dumps(labels, ensure_ascii=False).encode()
     if name.endswith((".js", ".mjs", ".json")):
         content = content.replace(" \xb7 ".encode(), b" - ").replace(
@@ -53,6 +59,60 @@ def read_asset(assets, name):
         content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
         if name.startswith("assets/index-"):
+            # El cliente guarda los idiomas en local durante siete días.
+            content = (
+                content.replace(b'prefix:"i18next_res_"', b'prefix:"tgvault-v6-res_"')
+                .replace(
+                    b'{code:"es-ES",displayName:"Espa',
+                    b'{code:"eu-ES",displayName:"Euskara"},{code:"es-ES",displayName:"Espa',
+                )
+                .replace(
+                    b'document.documentElement.setAttribute("lang",e)',
+                    b'document.documentElement.setAttribute("lang",e);'
+                    b"window.tgvText=k=>Le.t(k);"
+                    b'window.tgvLanguage(Le.resolvedLanguage,Le.getResourceBundle(Le.resolvedLanguage,"application")?.tgvault)',
+                )
+            )
+            # El formateador incluido solo registra tiempos relativos en inglés y chino.
+            content = (
+                content.replace(
+                    b"return Hv[e]||Hv.en_US",
+                    b"return (n,i)=>window.tgvRelativeTime(n,whe[Math.floor(i/2)])",
+                )
+                .replace(
+                    b"navigator.languages[0]||navigator.language",
+                    b"document.documentElement.lang||navigator.language",
+                )
+                .replace(
+                    b".toLocaleString()",
+                    b".toLocaleString(document.documentElement.lang||undefined)",
+                )
+            )
+            content = (
+                content.replace(
+                    b"dateAdapter:X2e,children:",
+                    b"dateAdapter:X2e,...window.tgvCalendar(Jt),children:",
+                )
+                .replace(b'localeText:{clearButtonLabel:"Vider"},', b"")
+                .replace(
+                    b'"aria-label":"pagination navigation"',
+                    b'"aria-label":Le.t("tgvault.page")',
+                )
+                .replace(b"getItemAriaLabel:d=FJ", b"getItemAriaLabel:d=window.tgvPage")
+            )
+            for field, key in {
+                "clearText:b": "tgvault.clear",
+                "closeText:y": "tgvault.close",
+                "closeText:i": "tgvault.close",
+                "openText:et": "fileManager.open",
+                "loadingText:Q": "tgvault.loading",
+                "noOptionsText:ye": "modals.noResults",
+            }.items():
+                content = re.sub(
+                    field.encode() + rb'="[^"]+"',
+                    f'{field}=Le.t("{key}")'.encode(),
+                    content,
+                )
             # La fila móvil ya incluye el tamaño y la fecha bajo el nombre.
             content = content.replace(
                 b'layout:"grid",show_thumb:',
@@ -94,9 +154,41 @@ def read_asset(assets, name):
                 b'icon:l.jsx(P2,{}),autoComplete:"username webauthn"',
                 b'icon:l.jsx(aSe,{}),autoComplete:"username webauthn"',
             )
+        if name.startswith("assets/DarkThemeSwitcher-"):
+            content = content.replace(
+                b'"aria-label":"Platform"',
+                b'"data-tgv-theme":"","aria-label":o("setting.darkMode")',
+            )
         if name.startswith("assets/Pages-"):
-            content = content.replace(b'"setting.useGravatar"', b'"fileManager.delete"')
+            content = (
+                content.replace(b'"setting.useGravatar"', b'"fileManager.delete"')
+                .replace(
+                    b'"aria-label":"Platform"', b'"aria-label":i("setting.syncView")'
+                )
+                .replace(
+                    b'"aria-label":"Folder click action"',
+                    b'"aria-label":i("setting.folderClickAction")',
+                )
+            )
         if name.startswith("assets/FrameManagerBundle-"):
+            content = content.replace(
+                b'lang:t("artPlayerLocaleCode",{ns:"common"})',
+                b"...window.tgvPlayer()",
+            )
+            for original, key in {
+                "open drawer": "tgvault.menu",
+                "Close": "tgvault.close",
+                "time-indicator": "fileManager.duration",
+                "loop mode": "fileManager.repeatMode",
+                "previous song": "tgvault.prev",
+                "next song": "tgvault.forward",
+                "play list": "fileManager.playlist",
+                "Volume": "tgvault.volume",
+            }.items():
+                content = content.replace(
+                    f'"aria-label":"{original}"'.encode(),
+                    f'"aria-label":window.tgvText("{key}")'.encode(),
+                )
             content = content.replace(
                 b"K,{onClick:r=>s(en(Z.main,r))",
                 b'K,{"aria-label":t("fileManager.new"),onClick:r=>s(en(Z.main,r))',
@@ -121,8 +213,8 @@ def read_asset(assets, name):
             )
         content = content.replace(LEGACY_SCHEME.encode() + b":", b"tgvault:")
         content = content.replace(
-            b"Invalid " + LEGACY_SCHEME.encode() + b" uri",
-            "Ruta de TGVault no válida".encode(),
+            b'"Invalid ' + LEGACY_SCHEME.encode() + b' uri"',
+            b'Le.t("tgvault.invalidURI")',
         )
         content = content.replace(b'"assets/', b'"' + ASSET_PREFIX.encode())
     return content
@@ -196,10 +288,9 @@ async def refresh_ui(request):
     # /api/ is excluded from all bundled versions' navigation fallbacks.
     # Only detach this application's root worker. Leave cookies, site storage,
     # other registrations and the Telegram connection alone.
-    return web.Response(
-        text="""<!doctype html><html lang="es"><meta charset="utf-8">
-<title>Actualizar TGVault</title>
-<p>Abriendo TGVault…</p><a href="/">Volver a mis archivos</a>
+    page = """<!doctype html><html lang="{language}"><meta charset="utf-8">
+<title>{update}</title>
+<p>{opening}</p><a href="/">{goBack}</a>
 <script>
 (async () => {
   if ("serviceWorker" in navigator) {
@@ -213,9 +304,16 @@ async def refresh_ui(request):
   location.replace("/");
 })().catch(() => {
   document.querySelector("p").textContent =
-    "Cierra las otras pestañas de TGVault y recarga esta página.";
+    {closeTabs};
 });
-</script></html>""",
+</script></html>"""
+    for key in ("update", "opening", "goBack"):
+        page = page.replace("{" + key + "}", label(key))
+    page = page.replace(
+        "{closeTabs}", json.dumps(label("closeTabs"), ensure_ascii=False)
+    )
+    return web.Response(
+        text=page.replace("{language}", language.get()),
         content_type="text/html",
         headers={
             "Cache-Control": "no-store",

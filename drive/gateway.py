@@ -15,6 +15,7 @@ from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .catalog import meta
+from .i18n import label
 
 
 def sha(data):
@@ -283,7 +284,7 @@ class Gateway:
         # La saturación se comunica sin esperar ni ocupar turnos de subida.
         if self.readers >= self.max_readers:
             raise web.HTTPServiceUnavailable(
-                text="Demasiadas descargas simultáneas", headers={"Retry-After": "2"}
+                text=label("tooManyDownloads"), headers={"Retry-After": "2"}
             )
         self.readers += 1
         try:
@@ -351,12 +352,12 @@ class Gateway:
                 raise OSError("Descarga truncada")
         except web.HTTPServiceUnavailable:
             raise
-        except Exception as exc:
+        except Exception:
             if res.prepared:
                 if req.transport:
                     req.transport.close()
                 raise
-            raise web.HTTPServiceUnavailable(text=type(exc).__name__) from None
+            raise web.HTTPServiceUnavailable(text=label("unavailable")) from None
         return res
 
     def clean(self):
