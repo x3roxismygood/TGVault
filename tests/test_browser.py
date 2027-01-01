@@ -215,6 +215,11 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
                 f'.MuiContainer-root button[value="{mode}"]'
             ).is_visible()
 
+        if mobile:
+            # La pestaña de preferencias se abre desde el menú de desbordamiento.
+            await page.wait_for_function(
+                "() => !document.getAnimations().some(a => a instanceof CSSTransition)"
+            )
         for path in ("/shares", "/downloads", "/tasks", "/connect", "/session/signup"):
             await page.evaluate("path => history.pushState({}, '', path)", path)
             await page.wait_for_url(url + "/home")
@@ -357,8 +362,9 @@ async def test_delete_dialog(site, language, scheme, width):
                 await help_button.tap()
             else:
                 await help_button.hover()
+            # Al cambiar de opción la ayuda anterior aún puede estar desapareciendo.
             await playwright.expect(page.get_by_role("tooltip")).to_have_text(
-                labels["modals"][option + "Des"]
+                [labels["modals"][option + "Des"]]
             )
             await playwright.expect(page.locator(".tgv-delete-tip")).to_have_css(
                 "opacity", "1"

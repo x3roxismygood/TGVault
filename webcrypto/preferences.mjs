@@ -329,10 +329,10 @@ tgv-privacy .option small {display:block;margin-top:8px;font-size:13px;color:var
 tgv-privacy .option p {margin:4px 0}
 tgv-privacy p {margin:4px 0 12px;font-size:14px}
 tgv-privacy .actions {display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-tgv-privacy button,tgv-privacy input,tgv-privacy select {min-height:44px;padding:8px 12px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;max-width:100%}
+tgv-privacy button,tgv-privacy input,tgv-privacy textarea,tgv-privacy select {min-height:44px;padding:8px 12px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;max-width:100%}
 tgv-privacy select {background:Canvas;color:CanvasText}
-tgv-privacy button,tgv-privacy summary {cursor:pointer}
-tgv-privacy summary {min-height:44px;padding:12px 0;font-weight:bold}
+tgv-privacy button,tgv-privacy summary {box-sizing:border-box;cursor:pointer}
+tgv-privacy summary {min-height:44px;padding:12px 0;line-height:20px;font-weight:bold}
 tgv-privacy details.box {padding-block:4px}
 tgv-privacy label:has(input:is([type=checkbox],[type=radio])) {display:flex;align-items:center;min-height:44px}
 tgv-privacy button:hover {background:#199DE31a}
@@ -342,8 +342,8 @@ tgv-privacy button:disabled {opacity:.55;cursor:default}
 tgv-privacy [hidden],tgv-privacy[data-page]:not([data-page="standard"]) .overview,tgv-privacy[data-page]:not([data-page="standard"]) ~ * {display:none!important}
 tgv-privacy output {display:block;overflow-wrap:anywhere;font-size:14px}
 tgv-privacy output:not(:empty) {margin:12px 0}
-tgv-privacy form {margin-top:12px}
-tgv-privacy input,tgv-privacy select {margin:4px 0 12px;width:100%;box-sizing:border-box}
+tgv-privacy details form {margin:0 0 12px}
+tgv-privacy input,tgv-privacy textarea,tgv-privacy select {margin:4px 0 12px;width:100%;box-sizing:border-box}
 tgv-privacy input[type=checkbox],tgv-privacy input[type=radio] {min-height:0;width:auto;margin:0 8px 0 0;accent-color:#199DE3}
 tgv-privacy #key-label {position:relative}
 tgv-privacy #key-label input {position:absolute;inset:0;height:100%;margin:0;opacity:0;cursor:pointer}

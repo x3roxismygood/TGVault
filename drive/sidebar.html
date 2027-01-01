@@ -9,7 +9,7 @@
     --accent: #4DB8EE;
     --secondary: #A7AEBA;
   }
-  body :focus-visible, body .MuiButtonBase-root.Mui-focusVisible {
+  body :focus-visible:not(.MuiMenu-paper), body .MuiButtonBase-root.Mui-focusVisible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -17,8 +17,24 @@
   body .MuiDialogTitle-root { font-size: 20px; font-weight: bold; }
   body .MuiButton-root, body .MuiOutlinedInput-root { border-radius: 6px; }
   body .MuiButton-root { min-height: 44px; min-width: 44px; box-shadow: none; }
+  body .MuiButton-root.MuiButton-text,
+  .MuiContainer-root :is(.MuiTab-root, .MuiToggleButton-root) {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+  .MuiContainer-root .MuiToggleButtonGroup-root { max-width: 100%; }
+  .MuiContainer-root .MuiToggleButton-root { hyphens: auto; overflow-wrap: anywhere; }
   body .MuiButton-textPrimary, body .MuiLink-root, body .MuiTab-root.Mui-selected { color: var(--accent); }
   body .MuiDialog-paper { border-radius: 10px; }
+  body .MuiCollapse-root, body .MuiAccordionSummary-expandIconWrapper {
+    transition-duration: 160ms !important;
+    transition-timing-function: ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    body .MuiCollapse-root, body .MuiAccordionSummary-expandIconWrapper {
+      transition-duration: 0s !important;
+    }
+  }
   body .MuiButton-containedPrimary, body main .MuiChip-root.MuiChip-filled:has(.MuiChip-labelSmall) {
     color: #171A1F;
     background-color: #199DE3;
@@ -30,26 +46,12 @@
     justify-content: center;
   }
   .MuiBox-root:has(> img[src^="/brand/"]) > button { position: absolute; right: -12px; }
-  body img.MuiBox-root[src^="/brand/"] {
+  .MuiPaper-root > .MuiBox-root > img.MuiBox-root[src^="/brand/"] {
     width: 208px;
     max-width: none;
     max-height: none;
     height: auto;
     object-fit: contain;
-  }
-  .MuiDrawer-paper > div:has(img[src^="/brand/"]) {
-    position: relative;
-    justify-content: center;
-    min-height: 80px;
-  }
-  :is(.MuiDrawer-paper, .MuiPopover-paper) .MuiBox-root:has(> img[src^="/brand/"]) {
-    height: auto;
-    padding: 0;
-  }
-  .MuiDrawer-paper .MuiBox-root:has(> img[src^="/brand/"]) + div {
-    position: absolute;
-    right: 0;
-    top: 0;
   }
   .MuiPaper-root:has(> .MuiBox-root > img[src^="/brand/"]) {
     border: 1px solid var(--line);
@@ -58,6 +60,9 @@
   }
   body .MuiTypography-h5:has(+ p .tgv-empty-upload) { color: var(--secondary); font-weight: bold; }
   body .tgv-empty-upload { margin-top: 16px; }
+  @media (pointer: coarse) {
+    .MuiMenu-paper .MuiMenuItem-root { min-height: 44px; padding-inline: 12px; }
+  }
   @media (max-width: 599px) {
     .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) > button {
       right: -16px;
@@ -132,6 +137,11 @@
   }
   .MuiTextField-root:has(input[maxlength="255"]) .MuiFormHelperText-root {
     margin-inline-start: 0;
+  }
+  tgv-privacy ~ * .MuiFormControl-root:has([role="combobox"]) > .MuiFormHelperText-root {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
   }
 
   .MuiDialog-paper:has(.tgv-delete-option) {
@@ -225,6 +235,38 @@
 </style>
 <script>
   (() => {
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    document.addEventListener("click", event => {
+      const summary = event.target.closest("details > summary");
+      if (!summary || event.defaultPrevented || reducedMotion.matches ||
+          event.target.closest("a, button, input, select, textarea, label")) return;
+      event.preventDefault();
+      const box = summary.parentElement;
+      const current = box.getAnimations().find(a => a.id === "tgv-expand");
+      if (current) {
+        current.reverse();
+        return;
+      }
+
+      const opening = !box.open;
+      box.open = true;
+      const style = getComputedStyle(box);
+      let closed = summary.offsetHeight;
+      if (style.boxSizing === "border-box") {
+        closed += parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+          + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+      }
+      const animation = box.animate([
+        { height: closed + "px", overflow: "clip" },
+        { height: style.height, overflow: "clip" }
+      ], { id: "tgv-expand", duration: 160, easing: "ease-in-out", fill: "both" });
+      if (!opening) animation.reverse();
+      animation.onfinish = () => {
+        if (animation.playbackRate < 0) box.open = false;
+        animation.cancel();
+      };
+    });
+
     const homeRoutes = new Set({homeRoutes});
     const replace = history.replaceState.bind(history);
     function redirect() {
