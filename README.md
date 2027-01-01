@@ -5,7 +5,7 @@
   <img src="Design/horizontal-transparente-para-fondo-claro.svg" width="340" alt="TGVault">
 </picture>
 
-Gestor de archivos personal que utiliza Telegram como almacenamiento ilimitado.
+Gestor de archivos personal que utiliza Telegram para guardarlos.
 
 [![Test](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml/badge.svg)](https://github.com/x3roxismygood/TGVault/actions/workflows/test.yml)
 ![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
@@ -32,7 +32,7 @@ Gestor de archivos personal que utiliza Telegram como almacenamiento ilimitado.
 ![Explorador de archivos de TGVault con datos de ejemplo](docs/screenshot.png)
 
 > [!WARNING]
-> TGVault no sustituye a una copia de seguridad. Telegram puede restringir cuentas, cambiar límites o dejar de servir mensajes. Guarda siempre otra copia de lo importante.
+> No uses TGVault como única copia de nada importante. Telegram puede restringir tu cuenta, cambiar sus límites o dejar de entregar mensajes.
 
 ## Índice
 
@@ -51,14 +51,16 @@ Gestor de archivos personal que utiliza Telegram como almacenamiento ilimitado.
 
 ## Características
 
-- Explorador web con carpetas, búsqueda, vista previa, copia, movimiento, renombrado y papelera.
-- Almacenamiento en los *Mensajes guardados* de tu cuenta de Telegram.
-- Tres modos de seguridad. En Estándar los archivos se guardan en claro. Aumentada y Máxima cifran en el navegador.
-- Cola persistente que reanuda los envíos pendientes tras un reinicio.
-- Subidas por bloques de 32 MiB, hasta 312,5 GiB por archivo según el diseño del adaptador.
-- Ejecución en Windows y Docker, con la interfaz web incluida.
+TGVault es un explorador de archivos web que guarda el contenido en los *Mensajes guardados* de tu cuenta de Telegram. Está pensado para una sola persona.
 
-TGVault está pensado para una sola cuenta personal. No ofrece multiusuario, enlaces públicos, WebDAV ni tareas remotas, aunque algunos menús heredados de Cloudreve los mencionen.
+- Carpetas, búsqueda, vista previa, copiar, mover, renombrar y papelera.
+- Tres modos de seguridad. En Estándar los archivos se guardan sin cifrar; en Aumentada y Máxima se cifran en tu navegador.
+- Verificación en dos pasos opcional.
+- Los envíos pendientes se reanudan si reinicias.
+- Subidas en bloques de 32 MiB, hasta 312,5 GiB por archivo según el diseño.
+- Funciona en Windows y con Docker, y la interfaz web ya viene incluida.
+
+No tiene usuarios múltiples, enlaces públicos, WebDAV ni descargas remotas.
 
 ## Cómo funciona
 
@@ -70,7 +72,7 @@ flowchart LR
     D -->|API de Telegram| E[Mensajes guardados]
 ```
 
-Una subida aceptada solo significa que está en la cola local. Usa `status` para confirmar que Telegram ha recibido todos los bloques.
+Cuando una subida termina en el navegador, el archivo está en la cola de tu equipo, no necesariamente en Telegram. Con `status` puedes ver si ya se ha enviado todo.
 
 ## Inicio rápido
 
@@ -79,7 +81,7 @@ Una subida aceptada solo significa que está en la cola local. Usa `status` para
 - Una cuenta de Telegram.
 - Un API ID y un API hash de [my.telegram.org](https://my.telegram.org) ([guía oficial](https://core.telegram.org/api/obtaining_api_id)).
 - Python 3.11 o posterior de 64 bits, o Docker con Compose.
-- Espacio libre para la cola y para las descargas grandes. Cada descarga puede usar un archivo temporal cifrado de unos 32 MiB. Se admiten hasta 32 descargas simultáneas. Si se alcanza el límite, el servidor responde con HTTP 503 y pide reintentar en dos segundos. Una escritura bloqueada se cancela al cabo de 60 segundos.
+- Espacio libre en disco para la cola y las descargas. Cada descarga puede ocupar un temporal cifrado de unos 32 MiB.
 
 ### Descarga
 
@@ -166,9 +168,9 @@ Cómo ejecutarlos:
 | Docker, resto (servidor parado) | `docker compose run --rm drive <comando>` |
 | Linux y macOS | `python -m drive <comando>` |
 
-Salvo `status`, detén el servidor antes de usar estos comandos de gestión.
+Para todos menos `status`, detén antes el servidor.
 
-`purge` es irreversible. No incluye los mensajes heredados de T-Drive.
+`purge` no se puede deshacer y no toca los mensajes heredados de T-Drive. Al eliminar un archivo para siempre desde la web, también puedes pedir que sus bloques se conserven en Telegram.
 
 ## Configuración
 
@@ -198,7 +200,9 @@ No expongas TGVault a Internet por HTTP sin cifrar.
 
 ## Cifrado
 
-Elige el modo en **Ajustes → Preferencias**. Todos requieren nombre de usuario y contraseña. Al actualizar, el usuario es la parte del correo anterior a la `@`. El apodo y la foto se cambian en **Perfil personal** y no afectan al inicio de sesión. En la misma pantalla puedes cambiar la contraseña, cerrar otras sesiones y activar la verificación en dos pasos. Añade la clave TOTP al autenticador, confirma el primer código y guarda los diez códigos de recuperación. Cada uno sirve una vez.
+El modo se elige en Ajustes → Preferencias. En los tres necesitas usuario y contraseña para entrar. Si vienes de una versión antigua, tu usuario es lo que iba antes de la `@` en tu correo.
+
+En Preferencias también puedes cambiar la contraseña, cerrar otras sesiones y activar la verificación en dos pasos. Al activarla recibirás diez códigos de recuperación de un solo uso: guárdalos. El apodo y la foto están en Perfil personal y no afectan al acceso.
 
 | Modo | Contenido en la cola y en Telegram | Recuperación de la base de datos |
 |---|---|---|
@@ -206,29 +210,35 @@ Elige el modo en **Ajustes → Preferencias**. Todos requieren nombre de usuario
 | Aumentada | AES-256-GCM en el navegador | Contraseña de cifrado |
 | Máxima | X-Wing y AES-256-GCM en el navegador | Clave SSH dedicada o llave de acceso compatible con PRF |
 
-> **Estándar**. Telegram y quien acceda a tu cuenta o a este servidor pueden leer tus archivos.
+> En Estándar, Telegram y cualquiera que acceda a tu cuenta o a este servidor pueden leer tus archivos.
 
-En Aumentada y Máxima, TGVault cifra también `tgvault.db` con SQLCipher. Si ya usas uno de estos modos, la conversión se hace en el siguiente arranque. Deja espacio libre para una segunda copia de la base. TGVault comprueba la copia cifrada antes de sustituir la anterior. Al volver a Estándar se conserva el cifrado local, pero las próximas copias de Telegram serán legibles.
+### Cambiar de modo
 
-La clave local es independiente de tu contraseña de cifrado, clave SSH o llave de acceso. El servidor puede abrir la base al reiniciarse y completar la cola con el navegador cerrado. La clave local no se envía a Telegram.
+El modo activo aparece en azul. Pulsa Configurar para pasar a otro o Modificar para gestionar el actual.
 
-Las instalaciones que usaban cifrado en el servidor pasan a Estándar para las nuevas subidas. Antes de actualizar, guarda una copia completa de `state`. Si tienes bloques antiguos cifrados en el servidor, conserva sus claves y elige Aumentada o Máxima para sincronizar la base de datos. El cambio se aplica a escrituras nuevas. La protección indicada en cada archivo se mantiene al moverlo, copiarlo o restaurarlo de la papelera. Para proteger un archivo anterior, vuelve a subirlo.
+- **Aumentada:** eliges una contraseña de cifrado de al menos 14 caracteres, distinta de la de acceso. La necesitarás para abrir tus archivos y recuperar la base de datos.
+- **Máxima:** usas una clave OpenSSH Ed25519 sin contraseña, creada solo para esto, o una llave de acceso compatible con PRF. No publiques la parte pública. Con llave de acceso, entra por HTTPS o `http://localhost:5212` y mantén el mismo dominio si reinstalas.
+- **Estándar:** las nuevas subidas y la copia de la base de datos quedan legibles en Telegram, incluidos los nombres de todos los archivos y carpetas.
 
-En **Ajustes → Preferencias**, el modo activo aparece en azul. Pulsa **Configurar** para elegir otro o **Modificar** para gestionar el actual.
+Para cambiar de modo o de clave, abre la clave actual y confirma tu contraseña (y el segundo factor, si lo usas). Después de recargar la pestaña tendrás que desbloquear de nuevo.
 
-- **Aumentada**. Elige una contraseña de cifrado de al menos 14 caracteres, distinta de la de acceso. La necesitarás para abrir los archivos y recuperar la copia de Telegram.
-- **Máxima**. Usa una clave privada OpenSSH Ed25519 dedicada sin contraseña o una llave de acceso compatible con PRF. No reutilices una identidad de acceso ni publiques la parte pública de la clave SSH. Para las llaves de acceso abre TGVault por HTTPS o en `http://localhost:5212` y conserva el mismo dominio al reinstalar.
-- **Estándar**. Tanto el contenido de las nuevas subidas como la copia de la base de datos quedan legibles en Telegram. Esto incluye los nombres de archivos y carpetas, incluso de los archivos que sigan cifrados.
+El cambio solo afecta a lo que subas a partir de ese momento. Cada archivo conserva su protección aunque lo muevas o lo copies; para cambiarla, vuelve a subirlo. Los antiguos se abren con «Abrir con otra contraseña» (Aumentada) o «Abrir con otra clave» (Máxima), así que no borres las claves anteriores.
 
-Al cambiar de modo o de clave, abre la clave actual y confirma la contraseña de acceso y el segundo factor, si lo usas. Después de recargar la pestaña, vuelve a desbloquear el cifrado. Para leer archivos anteriores entra en Aumentada y pulsa **Abrir con otra contraseña**, o en Máxima y pulsa **Abrir con otra clave**. Conserva los archivos `.tgvault` y `.tgvkey` antiguos y sus contraseñas.
+En Máxima puedes cambiar de clave y, si quieres, migrar los archivos que usan la actual, incluidos los de la papelera. Necesitarás las dos claves, espacio en disco y dejar la pestaña abierta. Conserva la clave vieja hasta que `status` confirme los envíos y se actualice la copia en Telegram.
 
-En Máxima, **Modificar → Cambiar clave** permite conservar los archivos anteriores con su protección original o migrar también los que usan la clave activa, incluidos los de la papelera. Para migrar se necesitan las dos claves, espacio local para los bloques nuevos y mantener la pestaña abierta. El navegador vuelve a cifrar los bloques. Confirma el cambio cuando termine la preparación. Comprueba los envíos con `status` y espera a que se actualice la copia en Telegram. Conserva la clave anterior mientras alguna copia la necesite.
+### Base de datos local
 
-Si pierdes la clave, detén el servidor y ejecuta `privacy-reset --confirm`. La consola permite reanudar las escrituras en Estándar. Los archivos anteriores siguen necesitando su clave original. Antes de reactivar la sincronización, comprueba el modo elegido para la copia. Consulta las [limitaciones de seguridad](SECURITY.md).
+En Aumentada y Máxima, `tgvault.db` se cifra con SQLCipher usando una clave local, distinta de tu contraseña y de tu clave SSH. Así el servidor puede reiniciarse y terminar la cola con el navegador cerrado. Esa clave nunca se envía a Telegram.
+
+Si ya usabas uno de estos modos, la base se convierte en el siguiente arranque y necesitarás sitio para una segunda copia. Si vuelves a Estándar, la base local sigue cifrada, pero las copias de Telegram pasan a ser legibles.
+
+### Si pierdes la clave
+
+Los archivos cifrados con ella no se pueden recuperar. Para volver a subir cosas, detén el servidor y ejecuta `privacy-reset --confirm`, que vuelve a Estándar. Revisa el modo antes de reactivar la sincronización. Más detalles en [Seguridad](SECURITY.md).
 
 ## Importar desde T-Drive
 
-TGVault guarda la estructura de carpetas y las referencias a los archivos en `TD_HOME/instance/tgvault.db`. Si actualizas una instalación anterior, al arrancar convierte su base de datos en una copia aparte y conserva la cuenta, la configuración, la papelera y la cola. Mientras exista `tgvault.db`, el archivo anterior no se vuelve a importar. Conserva el original en un lugar seguro y evita arrancar dos versiones sobre la misma instalación.
+TGVault guarda las carpetas y las referencias a tus archivos en `TD_HOME/instance/tgvault.db`. Si vienes de una versión anterior, al arrancar crea esa base a partir de la antigua y conserva tu cuenta, ajustes, papelera y cola. Guarda el original y no ejecutes dos versiones sobre la misma instalación.
 
 Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la misma cuenta de Telegram.
 
@@ -239,17 +249,17 @@ Cierra T-Drive y usa una copia coherente de `T-Drive_FileSystem.db`, con la mism
 docker compose run --rm -v "${PWD}/T-Drive_FileSystem.db:/import.db:ro" drive init --import-db /import.db
 ```
 
-Al crear la cuenta, `init` busca primero la base en `TD_HOME` y luego en el directorio de trabajo. Si la encuentra, avisa antes de pedir el nombre de usuario. También puedes indicar la ruta con `--import-db`. El original se abre solo para lectura. Si usas `--restore-index`, se omite la búsqueda.
+Si no indicas `--import-db`, `init` busca el archivo en `TD_HOME` y en la carpeta actual, y te avisa si lo encuentra. El original solo se lee.
 
-La base de datos no contiene los archivos. Si faltan mensajes, cambiaron de tamaño o estaban en otro chat, puede que veas el nombre pero no puedas descargarlo.
+La base de datos no contiene los archivos. Si un mensaje ya no existe, ha cambiado o estaba en otro chat, verás el nombre pero no podrás descargarlo.
 
 ## Copias de seguridad
 
 ### Base de datos en Mensajes guardados
 
-En **Ajustes → Preferencias**, «Sincronizar la base de datos en Mensajes guardados» viene marcado por defecto. TGVault cifra la copia para la contraseña de Aumentada o la clave de Máxima. En Estándar guarda una copia SQLite sin cifrar. La base de datos SQLite local sigue disponible para sincronizar con el navegador cerrado. Actualiza `tgvault.db.tgv` editando el mismo mensaje. También reconoce las copias anteriores llamadas `T-Drive_FileSystem.db.tgv`. Agrupa los cambios y espera a que se envíen los bloques en cola. Al desmarcar la opción, la última copia se conserva.
+TGVault sube una copia de la base de datos a tus Mensajes guardados y la va actualizando en el mismo mensaje (`tgvault.db.tgv`). Puedes desactivarlo en Preferencias; la última copia se queda donde está.
 
-La copia incluye las carpetas, los anclajes, la papelera y las referencias a los archivos. La foto de perfil, las sesiones, las credenciales y las subidas incompletas se quedan en el servidor. Para los archivos privados también necesitas su clave original.
+En Estándar la copia no va cifrada. En Aumentada y Máxima se cifra para tu contraseña o tu clave. Incluye carpetas, anclajes, papelera y referencias a los archivos, pero no la foto de perfil, las sesiones, las credenciales ni las subidas a medias.
 
 Para recuperar la base de datos, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 
@@ -270,7 +280,7 @@ En Linux o macOS sustituye `.\TGVault.cmd` por `python -m drive`. Crea el nuevo 
 
 ### Copia completa
 
-Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `store` en Docker). Contiene la base de datos, la cola, la sesión de Telegram y, si activaste el cifrado local, `instance/local.key`.
+Detén el servicio y guarda, en un sitio cifrado, la carpeta `state` completa (o el volumen `store` en Docker). Contiene la base de datos, la cola, la sesión de Telegram y, si activaste el cifrado local, `instance/local.key`.
 
 - En Windows, DPAPI protege `local.key`. Usa la misma cuenta de Windows y el mismo equipo para abrir esa copia local.
 - En Linux y macOS, guarda por separado `TD_KEY_DIR/host.key`. En Docker Compose conserva también el volumen `keys`. Al cambiar de servidor, restaura esa clave antes de arrancar.
@@ -278,17 +288,18 @@ Detén el servicio y guarda cifrada la carpeta `state` completa (o el volumen `s
 
 Para restaurar, recupera el conjunto completo y arranca una sola instancia, sin ejecutar `init`.
 
-Quien obtenga esa copia podría acceder a tu cuenta de Telegram. No la compartas.
+No compartas esa copia: quien la tenga podría entrar en tu cuenta de Telegram.
 
-En Windows, `umask` no limita las ACL de NTFS. Antes de vincular Telegram, revisa **Propiedades → Seguridad → Opciones avanzadas** de `TD_HOME` y los permisos heredados. Limita la lectura y escritura a la cuenta que ejecuta TGVault y a los administradores necesarios. Comprueba también `instance/telegram.json`, `instance/telegram.session` y las copias con [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) o desde el Explorador.
+En Windows, TGVault no restringe los permisos de NTFS por ti. Antes de vincular Telegram, revisa Propiedades → Seguridad → Opciones avanzadas en `TD_HOME` y deja acceso solo a tu usuario y a los administradores necesarios. Comprueba también `instance/telegram.json`, `instance/telegram.session` y las copias con [icacls](https://learn.microsoft.com/windows-server/administration/windows-commands/icacls) o desde el Explorador.
 
 ## Problemas conocidos
 
-- Si no hay red o Telegram impone una pausa, la web y la cola local siguen disponibles. Consulta `status` y deja espacio libre para las subidas. Los archivos que solo estén en Telegram deberán esperar a la reconexión.
-- Una subida activa conserva su nombre. Puedes reanudarla con su identificador desde la misma sesión web o iniciar otra con el mismo destino tras cinco minutos de inactividad. Mientras el servidor recibe un bloque, la reserva sigue activa.
-- Si la carpeta original está en la papelera o ya no existe, busca el elemento restaurado en la raíz.
-- Si una vista previa lleva 15 minutos inactiva, vuelve a abrirla para obtener otro enlace.
-- Si aparece `Invalid tgvault uri`, abre `/api/ui/refresh` en tu dirección de TGVault.
+- Sin red, o durante una pausa de Telegram, la web y la cola siguen funcionando. Lo que solo esté en Telegram tendrá que esperar.
+- Una subida en curso reserva su nombre. Si se corta, reanúdala desde la misma sesión o espera cinco minutos para subirlo de nuevo.
+- Si restauras algo cuya carpeta ya no existe o sigue en la papelera, aparecerá en la raíz.
+- Hay un máximo de 32 descargas a la vez, y una descarga detenida más de 60 segundos se corta.
+- Si una vista previa lleva 15 minutos parada, ábrela otra vez.
+- Si ves `Invalid tgvault uri`, abre `/api/ui/refresh` en tu dirección de TGVault.
 - No borres `state/drive.lock` ni los documentos `.td` de Telegram.
 
 ## Desarrollo
@@ -307,13 +318,11 @@ yarn test
 yarn build
 ```
 
-Consulta el [historial](CHANGELOG.md), la [guía de contribución](CONTRIBUTING.md) y la [política de seguridad](SECURITY.md).
-
-Las contribuciones son bienvenidas mediante [issues](https://github.com/x3roxismygood/TGVault/issues) y pull requests. No incluyas claves, sesiones ni bases de datos reales.
+Si quieres colaborar, lee [cómo contribuir](CONTRIBUTING.md). Los cambios de cada versión están en el [historial](CHANGELOG.md).
 
 ## Licencias y créditos
 
-La licencia del código propio está pendiente de decisión. Los componentes de terceros mantienen sus licencias.
+El código propio todavía no tiene licencia. Los componentes de terceros mantienen las suyas.
 
 - Interfaz web de [Cloudreve](https://github.com/cloudreve/cloudreve) 4.20.0, bajo [GPL v3](vendor/cloudreve-ui/LICENSE). Consulta sus [créditos y código fuente](vendor/cloudreve-ui/README.md).
 - Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE)
