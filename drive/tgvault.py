@@ -9,6 +9,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import tempfile
 import time
 import uuid
@@ -29,7 +30,9 @@ from .account import factor, replace_codes, verify_factor
 from .backup import (
     SQLITE,
     decrypt_index,
+    file_hash,
     install_index,
+    recovery_header,
     restore_index,
     sealed_header,
 )
@@ -192,10 +195,11 @@ async def setup(
                 configure(db, site)
                 set_meta(db, "mode", "standard")
             if restore and not direct:
-                payload = restore.read_bytes()
-                (root / "restore.tgv").write_bytes(payload)
+                shutil.copyfile(restore, root / "restore.tgv")
                 set_meta(
-                    db, "restore_pending", json.dumps([None, None, 0, sha(payload)])
+                    db,
+                    "restore_pending",
+                    json.dumps([None, None, 0, file_hash(root / "restore.tgv")]),
                 )
             credentials(db, username, password, site)
         root.rename(home / "instance")
@@ -426,20 +430,30 @@ class UI:
             raise web.HTTPConflict()
         path = root / "restore.tgv"
         message, caption, stamp, digest = json.loads(meta(db, "restore_pending"))
-        archive = await asyncio.to_thread(path.read_bytes)
-        if sha(archive) != digest:
+        self.privacy.require_access(req)
+        if await asyncio.to_thread(file_hash, path) != digest:
             raise web.HTTPConflict()
+        archive, length = await asyncio.to_thread(recovery_header, path)
         if not req.can_read_body:
-            self.privacy.require_access(req)
             return web.Response(
                 body=archive, headers={"Cache-Control": "private, no-store"}
             )
-        payload = await req.read()
+        # Las copias anteriores se abrían enteras en el navegador.
+        if not length and len(archive) > BLOCK:
+            if not req.content_length or req.content_length > len(archive):
+                raise web.HTTPBadRequest()
+            payload = await req.content.readexactly(req.content_length)
+        else:
+            payload = await req.read()
         if len(payload) < 48 or not payload.startswith(b"TGVault restore\n"):
             raise web.HTTPBadRequest()
         payload = payload[16:]
         sealed = sealed_header(archive)
-        key = None if sealed and payload.startswith(SQLITE) else payload[:32]
+        key = (
+            None
+            if sealed and (len(payload) == 64 if length else payload.startswith(SQLITE))
+            else payload[:32]
+        )
         msg = SimpleNamespace(
             chat_id=meta(db, "owner"),
             raw_text=caption,
@@ -456,7 +470,17 @@ class UI:
                     plain = payload if key is None else payload[32:]
                 else:
                     plain = decrypt_index(archive, key)
-                install_index(root, db, plain, key, msg, digest, sealed=sealed)
+                install_index(
+                    root,
+                    db,
+                    plain,
+                    key,
+                    msg,
+                    digest,
+                    sealed=sealed,
+                    archive=path,
+                    length=length,
+                )
                 self.gw.load_key()
             except (InvalidTag, ValueError, TypeError, KeyError, *DB_ERRORS):
                 raise web.HTTPBadRequest(text=label("badBackup")) from None

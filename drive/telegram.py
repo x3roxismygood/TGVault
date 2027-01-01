@@ -1,8 +1,10 @@
 import asyncio
+import hashlib
 import io
 import json
 import secrets
 import sys
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,12 +13,15 @@ import qrcode
 from telethon import TelegramClient, errors, types
 
 from .backup import (
+    DISK_THRESHOLD,
     SQLITE,
     decrypt_index,
     empty_index,
+    file_hash,
     index_marker,
     install_index,
     read_master_key,
+    recovery_header,
     snapshot,
 )
 from .catalog import DB_NAME, OLD_DB, meta, set_meta
@@ -141,6 +146,8 @@ async def recover_index(root, db, client, owner):
     if msg.file.name == OLD_DB + ".tgv":
         print(f"Si restauras esta copia, se convertirá a {DB_NAME}.")
     payload = None
+    length = 0
+    archive = root / "restore.tgv"
     print("Detén la instalación anterior antes de restaurar la base de datos.")
     while True:
         answer = (
@@ -154,17 +161,28 @@ async def recover_index(root, db, client, owner):
             raise TelegramInputError("Restauración cancelada")
         try:
             if answer in ("RESTAURAR", "WEB"):
-                payload = await client.download_media(msg, file=bytes)
-                if (
-                    not payload
-                    or len(payload) != msg.document.size
-                    or not empty_index(db)
-                ):
+                if not empty_index(db):
                     raise TelegramInputError("No se pudo preparar la restauración")
-                if payload.startswith(SQLITE):
-                    key, plain = None, payload
-                    break
-                (root / "restore.tgv").write_bytes(payload)
+                if msg.document.size >= DISK_THRESHOLD:
+                    await client.download_media(msg, file=str(archive))
+                    if archive.stat().st_size != msg.document.size:
+                        raise TelegramInputError(
+                            "Descarga de la base de datos incompleta"
+                        )
+                    digest = await asyncio.to_thread(file_hash, archive)
+                    with archive.open("rb") as f:
+                        if f.read(len(SQLITE)) == SQLITE:
+                            key, plain = None, archive
+                            break
+                else:
+                    payload = await client.download_media(msg, file=bytes)
+                    if not payload or len(payload) != msg.document.size:
+                        raise TelegramInputError("No se pudo preparar la restauración")
+                    digest = sha(payload)
+                    if payload.startswith(SQLITE):
+                        key, plain = None, payload
+                        break
+                    archive.write_bytes(payload)
                 with db:
                     set_meta(
                         db,
@@ -174,7 +192,7 @@ async def recover_index(root, db, client, owner):
                                 msg.id,
                                 msg.raw_text,
                                 int((msg.edit_date or msg.date).timestamp()),
-                                sha(payload),
+                                digest,
                             ]
                         ),
                     )
@@ -190,16 +208,26 @@ async def recover_index(root, db, client, owner):
         except ValueError as exc:
             raise TelegramInputError(str(exc)) from None
         if payload is None:
-            payload = await client.download_media(msg, file=bytes)
-            if not payload or len(payload) != msg.document.size:
-                raise TelegramInputError("Descarga de la base de datos incompleta")
+            if msg.document.size >= DISK_THRESHOLD:
+                await client.download_media(msg, file=str(archive))
+                if archive.stat().st_size != msg.document.size:
+                    raise TelegramInputError("Descarga de la base de datos incompleta")
+                digest = await asyncio.to_thread(file_hash, archive)
+                payload, length = await asyncio.to_thread(recovery_header, archive)
+            else:
+                payload = await client.download_media(msg, file=bytes)
+                if not payload or len(payload) != msg.document.size:
+                    raise TelegramInputError("Descarga de la base de datos incompleta")
+                digest = sha(payload)
         try:
             plain = decrypt_index(payload, key)
             break
         except ValueError as exc:
             print(exc)
     try:
-        install_index(root, db, plain, key, msg, sha(payload))
+        install_index(root, db, plain, key, msg, digest, archive=archive, length=length)
+        if plain is archive or length:
+            archive.unlink(missing_ok=True)
     except ValueError as exc:
         raise TelegramInputError(str(exc)) from None
     except (*DB_ERRORS, OSError):
@@ -351,8 +379,13 @@ class Telegram:
                 msg = matches[0] if matches else None
             if meta(self.db, "index_sync", "1") != "1":
                 return
-            file = io.BytesIO(payload)
-            file.name = name
+            if isinstance(payload, Path):
+                file = str(payload)
+                size = payload.stat().st_size
+            else:
+                file = io.BytesIO(payload)
+                file.name = name
+                size = len(payload)
             if msg:
                 if (
                     msg.chat_id != self.owner
@@ -365,8 +398,18 @@ class Telegram:
                     )
                 restored = meta(self.db, "index_restore")
                 if restored:
-                    original = await self.client.download_media(msg, file=bytes)
-                    if not original or sha(original) != restored:
+                    if msg.document.size < DISK_THRESHOLD:
+                        current = sha(
+                            await self.client.download_media(msg, file=bytes) or b""
+                        )
+                    else:
+                        with tempfile.TemporaryFile() as original:
+                            await self.client.download_media(msg, file=original)
+                            original.seek(0)
+                            current = hashlib.file_digest(
+                                original, "sha256"
+                            ).hexdigest()
+                    if current != restored:
                         raise TelegramInputError(
                             "La copia de Telegram es distinta de la restaurada"
                         )
@@ -384,7 +427,7 @@ class Telegram:
                 saved = await self.client.send_file(
                     "me", file, caption=caption, force_document=True, silent=True
                 )
-            if not saved or not saved.document or saved.document.size != len(payload):
+            if not saved or not saved.document or saved.document.size != size:
                 raise OSError("Telegram no confirmó la base de datos")
             return saved.id
 
@@ -522,11 +565,15 @@ async def save_snapshot(gw):
     if not meta(db, "index_id"):
         with db:
             set_meta(db, "index_id", secrets.token_hex(16))
-    copy = await asyncio.to_thread(snapshot, gw.spool.parent, meta(db, "index_digest"))
-    if not copy:
-        return
-    digest, payload = copy
-    message = await gw.remote.save_index(payload)
+    with tempfile.TemporaryDirectory(dir=gw.spool.parent) as tmp:
+        target = Path(tmp) / (DB_NAME + ".tgv")
+        copy = await asyncio.to_thread(
+            snapshot, gw.spool.parent, meta(db, "index_digest"), target
+        )
+        if not copy:
+            return
+        digest, payload = copy
+        message = await gw.remote.save_index(payload)
     if message:
         with db:
             set_meta(db, "index_message", message)

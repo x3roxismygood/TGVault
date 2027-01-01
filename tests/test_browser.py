@@ -724,12 +724,26 @@ async def test_protected_download(
             bind(source_db, 42)
             remote = AsyncMock()
             remote.send.side_effect = [(1, 11), (2, 12), (3, 13)]
-            remote.save_index.return_value = 4
+            if engine == "chrome":
+                monkeypatch.setattr("drive.backup.DISK_THRESHOLD", 0)
+
+            async def save(payload):
+                if isinstance(payload, bytes):
+                    archive.write_bytes(payload)
+                else:
+                    archive.write_bytes(payload.read_bytes())
+                return 4
+
+            remote.save_index.side_effect = save
             gw = Gateway(root, source_db, remote)
             while await upload_one(gw):
                 pass
             await sync_index(gw)
-            archive.write_bytes(remote.save_index.call_args.args[0])
+            if engine == "chrome":
+                from drive.backup import recovery_header
+
+                header, length = recovery_header(archive)
+                assert length and len(header) < 4096
             assert b"Prueba.bin" not in archive.read_bytes()
             await sync_index(gw)
             remote.save_index.assert_awaited_once()

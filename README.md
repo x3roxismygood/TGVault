@@ -293,6 +293,10 @@ TGVault sube una copia de la base de datos a tus Mensajes guardados y la va actu
 
 En Estándar la copia no va cifrada. En Aumentada y Máxima se cifra para tu contraseña o tu clave. Incluye carpetas, anclajes, papelera y referencias a los archivos, pero no la foto de perfil, las sesiones, las credenciales ni las subidas a medias.
 
+Las copias grandes se preparan en disco. En Aumentada y Máxima, TGVault usa SQLCipher con una clave aleatoria por copia y protege esa clave y la huella de la base con tu método de recuperación. El navegador solo tiene que abrir esa parte. Para restaurarlas usa esta versión o una posterior. Las copias anteriores siguen siendo compatibles.
+
+La base de datos debe caber en un único documento de Telegram. Si falla la sincronización, conserva la carpeta de datos y revisa el estado de la copia en Preferencias.
+
 Para recuperar la base de datos, detén la instancia anterior. Crea la nueva con `init` y vincula la misma cuenta con `login` o `start`. En Windows basta con abrir `TGVault.cmd`.
 
 1. TGVault busca la copia al iniciar sesión por primera vez con la base de datos vacía. Si encuentra varias, elige una por fecha y número de mensaje.
