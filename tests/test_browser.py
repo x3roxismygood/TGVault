@@ -356,6 +356,11 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await (await picker.value).set_files([])
 
         await page.goto(url + "/settings?tab=preference")
+        await page.locator('[data-label="networkTitle"]').click()
+        await playwright.expect(page.locator("#network-locked")).to_have_text(
+            labels["tgvault"]["networkEnv"]
+        )
+        assert not await page.locator("#network").is_visible()
         backup = page.get_by_role("checkbox", name=labels["tgvault"]["sync"])
         await playwright.expect(backup).to_be_enabled()
         assert await backup.is_checked()
@@ -370,12 +375,19 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         assert not await page.locator("#old").is_visible()
         for mode, method in (("enhanced", "password"), ("maximum", "ssh")):
             await page.locator(f'[data-mode="{mode}"]').click()
+            back = page.locator("#back")
+            await playwright.expect(back).to_have_css("padding", "8px 12px")
+            await playwright.expect(back).to_have_css("border-top-width", "1px")
+            assert (await back.bounding_box())["height"] >= 44
+            await playwright.expect(page.locator("#security-mode")).to_contain_text(
+                labels["tgvault"]["httpsRequired"]
+            )
             await page.locator("#old").click()
             assert (
                 await page.locator("#security-mode [name=method]").input_value()
                 == method
             )
-            await page.locator("#back").click()
+            await back.click()
 
         other = "en-US" if language == "es-ES" else "es-ES"
         messages = await page.request.get(f"{url}/locales/{other}/application.json")
@@ -904,6 +916,10 @@ async def test_change_modes(site, tmp_path):
         form = page.locator("#security-mode")
         await page.locator(".option.on").filter(has_text="Estándar").wait_for()
         for i, mode in enumerate(("maximum", "enhanced", "maximum", "standard")):
+            card = page.locator(f'.option:has([data-mode="{mode}"])')
+            assert ("HTTPS (SSL/TLS)" in await card.inner_text()) == (
+                mode != "standard"
+            )
             await page.locator(f'[data-mode="{mode}"]').click()
             if mode == "maximum":
                 saved = tmp_path / f"ssh-{i}"
@@ -1056,3 +1072,54 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
                 assert not meta(db, "restore_pending")
                 assert b"Prueba.txt" not in (home / "instance" / DB_NAME).read_bytes()
         await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_network_settings(tmp_path, monkeypatch, unused_tcp_port_factory):
+    port = browser_port(unused_tcp_port_factory)
+    monkeypatch.delenv("TD_LISTEN", raising=False)
+    monkeypatch.setattr(tgvault, "DEFAULT_PORT", port)
+    url = f"http://127.0.0.1:{port}"
+    password = secrets.token_hex(18)
+    await setup(tmp_path, "user", password, url)
+    root = tmp_path / "instance"
+    with closing(open_db(root)) as db:
+        async with running(root, db, None), playwright.async_playwright() as pw:
+            browser = await pw.chromium.launch(channel="chrome")
+            page = await browser.new_page(
+                locale="es-ES", viewport={"width": 390, "height": 844}
+            )
+            page.set_default_timeout(10000)
+            await page.goto(url)
+            await page.fill("#username", "user")
+            await page.press("#username", "Enter")
+            await page.fill("#password", password)
+            await page.press("#password", "Enter")
+            await page.wait_for_url("**/home**")
+            await page.goto(url + "/settings?tab=preference")
+            await page.locator('[data-label="networkTitle"]').click()
+            form = page.locator("#network")
+            await playwright.expect(form.locator('[value="local"]')).to_be_checked()
+            await form.locator('[value="lan"]').check()
+            await playwright.expect(form.locator("#network-warning")).to_contain_text(
+                "sin cifrar"
+            )
+            await form.locator('[value="custom"]').check()
+            await form.locator("#tailscale").click()
+            await playwright.expect(form.locator("textarea")).to_have_value(
+                "100.64.0.0/10"
+            )
+            assert await form.evaluate("el => el.scrollWidth <= el.clientWidth")
+            for mode in ("custom", "local"):
+                await form.locator(f'[value="{mode}"]').check()
+                await form.locator('[name="password"]').fill(password)
+                await form.locator(".primary").click()
+                await playwright.expect(form.locator("output")).to_have_text(
+                    "Acceso actualizado."
+                )
+                await page.reload()
+                await page.locator('[data-label="networkTitle"]').click()
+                await playwright.expect(
+                    form.locator(f'[value="{mode}"]')
+                ).to_be_checked()
+            await browser.close()

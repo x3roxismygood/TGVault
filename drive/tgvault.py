@@ -14,7 +14,7 @@ import time
 import uuid
 import zipfile
 from collections import deque
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, suppress
 from datetime import UTC, datetime
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
@@ -70,8 +70,10 @@ from .files import (
 )
 from .gateway import Gateway, sha
 from .i18n import LANGUAGES, error_message, label, language
+from .network import LOCAL, NETWORK, Network
 from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
 
+DEFAULT_PORT = 5212
 DESCRIPTION = "Tus archivos en Telegram"
 WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 DESIGN = WEB.parents[2] / "Design"
@@ -230,16 +232,7 @@ class UI:
         self.gw, self.db, self.assets = gw, gw.db, assets
         self.login_lock = asyncio.Lock()
         self.failures = {}
-        try:
-            self.proxies = {
-                ip_address(ip.strip())
-                for ip in os.getenv("TD_TRUSTED_PROXIES", "").split(",")
-                if ip.strip()
-            }
-        except ValueError:
-            raise ValueError(
-                "TD_TRUSTED_PROXIES requiere direcciones IP separadas por comas"
-            ) from None
+        self.network = Network(self.db, *listen_address())
         self.links = {}
         self.legacy_transfers = 0
         self.privacy = Preferences(self.db)
@@ -285,7 +278,7 @@ class UI:
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
 
     async def security_headers(self, request, response):
-        if request.get(HTTPS):
+        if request.get(HTTPS) and not request.get(LOCAL):
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -360,23 +353,12 @@ class UI:
             "refresh_expires": timestamp(now + 604800),
         }
 
-    def login_ip(self, req):
-        peer = ip_address(req.remote or "0.0.0.0")
-        if peer in self.proxies:
-            try:
-                return ip_address(
-                    req.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
-                )
-            except ValueError:
-                pass
-        return peer
-
     async def check_password(
         self, req, username, password, code="", *, require_totp=False
     ):
         async with self.login_lock:
             now = time.monotonic()
-            ip = self.login_ip(req)
+            ip = self.network.remote(req)
             self.failures = {
                 k: v for k, v in self.failures.items() if v and v[-1] > now - 60
             }
@@ -403,48 +385,21 @@ class UI:
         if locale not in LANGUAGES:
             locale = meta(self.db, "language", "es-ES")
         language.set(locale if locale in LANGUAGES else "es-ES")
-        peer = ip_address(req.remote or "0.0.0.0")
-        forwarded = peer in self.proxies
-        proto = (
-            req.headers.get("X-Forwarded-Proto", "http") if forwarded else req.scheme
-        )
-        host = req.headers.get("Host", "").lower()
-        site = urlsplit(self.site)
-        if (
-            len(req.headers.getall("Host", [])) != 1
-            or len(req.headers.getall("Origin", [])) > 1
-            or proto not in ("http", "https")
+        local, https = self.network.check(req)
+        req[SAFE] = local or https
+        req[HTTPS] = https
+        mode = meta(self.db, "mode", "standard")
+        if not https and (
+            mode in ("maximum", "enhanced") or meta(self.db, "recipient")
         ):
-            raise web.HTTPForbidden()
-        port = req.transport.get_extra_info("sockname")[1]
-        local = (
-            peer.is_loopback
-            and not forwarded
-            and host
-            in {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}
-        )
-        if not local and (
-            proto != site.scheme
-            or host != site.netloc.lower()
-            or site.hostname in ("localhost", "127.0.0.1", "::1")
-        ):
-            raise web.HTTPForbidden()
-        origin = f"{proto}://{host}"
-        if req.headers.get("Origin", origin) != origin:
-            raise web.HTTPForbidden()
-        req[SAFE] = local or proto == "https"
-        req[HTTPS] = proto == "https"
-        if (
-            not req[SAFE]
-            and (
-                meta(self.db, "mode") in ("maximum", "enhanced")
-                or meta(self.db, "recipient")
-            )
-            and req.path.startswith(
-                ("/api/v4/file", "/content/", "/private/", "/api/ui/privacy")
-            )
-        ):
-            raise web.HTTPForbidden(text=label("https"))
+            if not local:
+                raise web.HTTPForbidden(text=label("https"))
+            if not self.network.external and meta(self.db, "https_" + mode) == "1":
+                if req.method == "GET" and "text/html" in req.headers.get("Accept", ""):
+                    raise web.HTTPTemporaryRedirect(
+                        self.network.local_url + req.path_qs
+                    )
+                raise web.HTTPForbidden(text=label("httpsRequired"))
         if (
             meta(self.db, "restore_pending")
             and req.path.startswith("/api/v4/file")
@@ -522,6 +477,19 @@ class UI:
             raise web.HTTPUnauthorized()
         return private({})
 
+    async def certificate(self, req):
+        self.privacy.require_access(req)
+        if not req[LOCAL] or not self.network.ca:
+            raise web.HTTPForbidden()
+        return web.Response(
+            body=self.network.ca,
+            content_type="application/x-x509-ca-cert",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": 'attachment; filename="TGVault-CA.crt"',
+            },
+        )
+
     async def preferences(self, req):
         sid = self.privacy.require_access(req)
         action = req.match_info["action"]
@@ -545,6 +513,29 @@ class UI:
             data = await req.json()
             if not isinstance(data, dict):
                 raise web.HTTPBadRequest()
+            if action in ("network", "tls"):
+                if self.network.external or not req[LOCAL]:
+                    raise web.HTTPForbidden()
+                async with self.gw.policy_lock:
+                    if not await self.recheck(req, data):
+                        raise web.HTTPForbidden()
+                    self.privacy.require_access(req)
+                    if action == "tls":
+                        mode, strict = data["mode"], data["local"]
+                        if mode not in ("enhanced", "maximum") or not isinstance(
+                            strict, bool
+                        ):
+                            raise web.HTTPBadRequest()
+                        if strict and (
+                            not req[HTTPS] or data["setup"] != self.network.setup
+                        ):
+                            raise web.HTTPForbidden()
+                        if meta(self.db, "https_" + mode) == "1" and not req[HTTPS]:
+                            raise web.HTTPForbidden()
+                        await self.network.configure(data["setup"], mode, strict)
+                    else:
+                        await self.network.change(data["mode"], data.get("ranges", ""))
+                    return private(await self.network.settings(req))
             if action == "migrate":
                 return private(self.privacy.migration(sid, data))
             if action == "finish":
@@ -1135,7 +1126,7 @@ class UI:
 
 
 def listen_address():
-    host, _, port = os.getenv("TD_LISTEN", "127.0.0.1:5212").rpartition(":")
+    host, _, port = os.getenv("TD_LISTEN", f"127.0.0.1:{DEFAULT_PORT}").rpartition(":")
     try:
         if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
             raise ValueError
@@ -1158,17 +1149,18 @@ def listen_address():
 @asynccontextmanager
 async def running(root, db, remote):
     gw = Gateway(root, db, remote)
-    host, port = listen_address()
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(
             middlewares=[ui.guard], client_max_size=BLOCK + OVERHEAD + 1
         )
+        app[NETWORK] = ui.network
         app.on_response_prepare.append(ui.security_headers)
         app.router.add_get("/api/ui/refresh", refresh_ui)
         app.router.add_get("/api/ui/privacy", ui.privacy.handle)
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
         app.router.add_get("/api/ui/privacy/alive", ui.alive)
+        app.router.add_get("/api/ui/privacy/ca", ui.certificate)
         app.router.add_post("/api/ui/privacy/{action}", ui.preferences)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
@@ -1177,8 +1169,14 @@ async def running(root, db, remote):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         try:
-            await web.TCPSite(runner, host, port).start()
-            yield ui.site, gw
+            await ui.network.start(runner)
+            renewal = asyncio.create_task(ui.network.renew(gw.policy_lock))
+            try:
+                yield ui.site, gw
+            finally:
+                renewal.cancel()
+                with suppress(asyncio.CancelledError):
+                    await renewal
         finally:
             await runner.cleanup()
             gw.clear_cache()

@@ -227,6 +227,7 @@ async function policy(changes) {
   sync.checked = settings.index_sync;
   sync.disabled = false;
   backupStatus(sync);
+  network(panel);
 }
 
 window.tgvPlayer = () => ({
@@ -356,6 +357,12 @@ tgv-privacy output:not(:empty) {margin:12px 0}
 tgv-privacy details form {margin:0 0 12px}
 tgv-privacy input,tgv-privacy textarea,tgv-privacy select {margin:4px 0 12px;width:100%;box-sizing:border-box}
 tgv-privacy input[type=checkbox],tgv-privacy input[type=radio] {min-height:0;width:auto;margin:0 8px 0 0;accent-color:#199DE3}
+tgv-privacy #network textarea {resize:vertical;margin-bottom:4px}
+tgv-privacy #network small {display:block;color:var(--secondary);font-size:13px}
+tgv-privacy #network label:has(input[type=radio]) {cursor:pointer;margin-bottom:4px}
+tgv-privacy #tls {max-width:620px;overflow-wrap:anywhere}
+tgv-privacy #tls a {color:var(--accent)}
+tgv-privacy #tls-address,tgv-privacy #network-address {white-space:pre-line;overflow-wrap:anywhere;direction:ltr}
 tgv-privacy #key-label {position:relative}
 tgv-privacy #key-label input {position:absolute;inset:0;height:100%;margin:0;opacity:0;cursor:pointer}
 tgv-privacy #key-label:focus-within .pick {outline:2px solid var(--accent)}
@@ -391,10 +398,10 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 <div class="overview">
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM8 12l3 3 5-6"/></svg>
 <div><span class="active" data-label="active"></span><h3 data-label="maximum"></h3><p data-label="maximumInfo"></p>
-<small data-label="maximumKey"></small></div><button data-mode="maximum" data-label="configure"></button></div>
+<small data-label="maximumKey"></small><small data-label="httpsRequired"></small></div><button data-mode="maximum" data-label="configure"></button></div>
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v3"/></svg>
 <div><span class="active" data-label="active"></span><h3 data-label="enhanced"></h3><p data-label="enhancedInfo"></p>
-<small data-label="enhancedKey"></small></div><button data-mode="enhanced" data-label="configure"></button></div>
+<small data-label="enhancedKey"></small><small data-label="httpsRequired"></small></div><button data-mode="enhanced" data-label="configure"></button></div>
 <div class="option"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0M12 15v3"/></svg>
 <div><span class="active" data-label="active"></span><h3 data-label="standard"></h3><p data-label="readable"></p>
 <small data-label="plain"></small></div><button data-mode="standard" data-label="useStandard"></button></div>
@@ -404,6 +411,7 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 <form id="security-mode" class="box" hidden autocomplete="off" method="post">
 <h2 id="heading" tabindex="-1"></h2>
 <p id="help"></p>
+<p data-label="httpsRequired" hidden></p>
 <p id="warning" hidden></p>
 <div id="manage-key" class="actions" hidden><button type="button" id="block-key" data-label="lock"></button><button type="button" id="replace-key" data-label="changeKey"></button></div>
 <label id="method-label"><span data-label="method"></span>
@@ -451,6 +459,32 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 <output aria-live="polite"></output>
 <div id="previous" hidden><p></p><button id="old" type="button"></button></div>
 </form>
+<details id="tls" class="box" hidden>
+<summary data-label="tlsTitle"></summary>
+<p data-label="tlsScope"></p>
+<p id="tls-locked" hidden></p>
+<form method="post" hidden>
+<label><input name="enabled" type="checkbox"><strong data-label="tlsEnable"></strong></label>
+<p id="tls-proxy" data-label="tlsProxy"></p>
+<div id="tls-setup">
+<label><input type="radio" name="setup" value="auto"><span data-label="tlsAuto"></span></label>
+<label><input type="radio" name="setup" value="manual"><span data-label="tlsManual"></span></label>
+<p id="tls-auto" data-label="tlsTrust"></p>
+<p id="tls-manual" data-label="tlsFiles"></p>
+<div id="tls-current">
+<button type="button" id="tls-ca" data-label="tlsDownload"></button>
+<p><a target="_blank" rel="noopener"></a></p>
+<p id="tls-address"></p>
+</div>
+<label><input type="checkbox" name="strict"><span data-label="tlsStrict"></span></label>
+<p id="tls-test" data-label="tlsTest"></p>
+</div>
+<label><span data-label="loginPassword"></span><input type="password" name="password" autocomplete="current-password" required></label>
+<label hidden><span data-label="code"></span><input type="password" name="code" autocomplete="one-time-code"></label>
+<button class="primary" data-label="networkSave"></button>
+<output aria-live="polite"></output>
+</form>
+</details>
 <output id="result" aria-live="polite"></output>
 <div class="overview">
 <details class="box"><summary><strong data-label="changePassword"></strong></summary>
@@ -493,6 +527,27 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 </form>
 </details>
 <details class="box"><summary><strong data-label="sessions"></strong></summary><div id="sessions"></div>
+</details>
+<details class="box"><summary data-label="networkTitle"></summary>
+<p id="network-locked" hidden></p>
+<form id="network" method="post" hidden>
+<label><input type="radio" name="access" value="local"><span><strong data-label="onlyLocal"></strong><small data-label="onlyLocalHelp"></small></span></label>
+<label><input type="radio" name="access" value="lan"><span><strong data-label="lan"></strong><small data-label="lanHelp"></small></span></label>
+<label><input type="radio" name="access" value="custom"><span><strong data-label="customAccess"></strong><small data-label="customHelp"></small></span></label>
+<div id="network-custom" hidden>
+<label><span data-label="networkRanges"></span><textarea name="ranges" rows="3" maxlength="4096" dir="ltr" placeholder="192.168.1.20&#10;10.0.0.0/24"></textarea></label>
+<button type="button" id="tailscale" data-label="addTailscale"></button>
+</div>
+<div id="network-notice" aria-live="polite" hidden>
+<p><strong id="network-warning"></strong></p>
+<div id="network-urls"><span data-label="networkOpen"></span><p id="network-address"></p></div>
+<p data-label="networkFirewall"></p>
+</div>
+<label><span data-label="loginPassword"></span><input type="password" name="password" autocomplete="current-password" required></label>
+<label hidden><span data-label="code"></span><input type="password" name="code" autocomplete="one-time-code"></label>
+<button class="primary" data-label="networkSave"></button>
+<output aria-live="polite"></output>
+</form>
 </details>
 <div class="box">
 <label><input type="checkbox" name="index_sync" checked disabled><strong data-label="sync"></strong></label>
@@ -565,6 +620,7 @@ function render() {
     standard ? t.future :
     changing ? t.keep :
     t.until;
+  form.querySelector('[data-label="httpsRequired"]').hidden = mode !== "enhanced" && mode !== "maximum";
   const warningBox = form.querySelector("#warning");
   warningBox.hidden = !standard || !activate;
   warningBox.textContent = t.readable + " " + t.plain;
@@ -624,6 +680,7 @@ function showPage(mode, push = true) {
   if (mode === "manage") mode = settings.mode;
   if (mode) panel.dataset.page = mode;
   else delete panel.dataset.page;
+  tls(panel, mode);
   const url = new URL(location.href);
   if (mode && mode !== "standard") url.searchParams.set("security", mode);
   else url.searchParams.delete("security");
@@ -681,11 +738,14 @@ async function migrate(next, out) {
 async function call(action, body, binary = false) {
   const res = await fetch("/api/ui/privacy/" + action, {
     method: "POST",
-    headers: { "X-TGV-Preference": "1", "Content-Type": binary ? "application/octet-stream" : "application/json" },
+    headers: { "X-TGV-Preference": "1", "X-TGV-Language": locale, "Content-Type": binary ? "application/octet-stream" : "application/json" },
     body: binary ? body : JSON.stringify(body), cache: "no-store", redirect: "error",
   });
+  if ((action === "network" || action === "tls") && res.status === 409)
+    throw Error(await res.text());
+  if (action === "tls" && res.status === 400) throw Error(t.tlsInvalid);
   if (!res.ok) throw Error({
-    400: t.checkKey,
+    400: action === "network" ? t.invalidRange : t.checkKey,
     401: t.refresh,
     403: action === "regenerate" ? t.checkCode :
       t.checkAccess,
@@ -853,6 +913,144 @@ function account(form) {
       if (toggle) toggle.disabled = false;
       form.elements.code.value = "";
       if (action !== "enroll") form.elements.password.value = "";
+    }
+  };
+}
+
+function tls(node, mode) {
+  const box = node.querySelector("#tls");
+  const form = box.querySelector("form");
+  const out = form.querySelector("output");
+  const config = settings.network;
+  form.reset();
+  out.textContent = "";
+  box.hidden = !["enhanced", "maximum"].includes(mode);
+  if (box.hidden) {
+    box.open = false;
+    return;
+  }
+  const locked = box.querySelector("#tls-locked");
+  locked.hidden = !config.locked;
+  form.hidden = !!config.locked;
+  if (config.locked) {
+    locked.dataset.label = config.locked;
+    locked.textContent = t[config.locked];
+    return;
+  }
+  const { enabled, setup, strict, code, password } = form.elements;
+  enabled.checked = !!config.tls;
+  setup.value = config.tls || "auto";
+  strict.checked = config.strict.includes(mode);
+  code.parentElement.hidden = !settings.totp;
+  code.required = settings.totp;
+  const link = form.querySelector("a");
+  link.textContent = config.localUrl;
+  link.href = config.localUrl + "/settings?tab=preference&security=" + mode;
+  form.querySelector("#tls-address").textContent = config.mode === "local" ? "" : config.secureUrls.join("\n");
+  const download = form.querySelector("#tls-ca");
+  download.hidden = config.tls !== "auto";
+  download.onclick = async () => {
+    const response = await fetch("/api/ui/privacy/ca", { headers: { "X-TGV-Preference": "1" } });
+    if (!response.ok) {
+      out.textContent = t.refresh;
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await response.blob());
+    a.download = "TGVault-CA.crt";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  function update() {
+    form.querySelector("#tls-proxy").hidden = enabled.checked;
+    form.querySelector("#tls-setup").hidden = !enabled.checked;
+    form.querySelector("#tls-manual").hidden = setup.value !== "manual";
+    form.querySelector("#tls-auto").hidden = setup.value !== "auto";
+    const ready = config.ready && setup.value === config.tls;
+    form.querySelector("#tls-current").hidden = !ready;
+    strict.disabled = !ready || location.protocol !== "https:";
+    form.querySelector("#tls-test").hidden = !strict.disabled;
+  }
+  form.onchange = update;
+  update();
+  if (config.tls && !config.ready) out.textContent = t.tlsInvalid;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = form.querySelector(".primary");
+    button.disabled = true;
+    try {
+      settings.network = await call("tls", {
+        ...credentials(form), mode, setup: enabled.checked ? setup.value : "",
+        local: enabled.checked && strict.checked,
+      });
+      network(node);
+      tls(node, node.dataset.page);
+      out.textContent = t.networkSaved;
+    } catch (err) {
+      out.textContent = errorText(err);
+    } finally {
+      password.value = code.value = "";
+      button.disabled = false;
+    }
+  };
+}
+
+function network(node) {
+  const form = node.querySelector("#network");
+  const notice = node.querySelector("#network-locked");
+  const config = settings.network;
+  form.hidden = !!config.locked;
+  notice.hidden = !config.locked;
+  if (config.locked) {
+    notice.dataset.label = config.locked;
+    notice.textContent = t[config.locked];
+    return;
+  }
+  const { access, ranges, password, code } = form.elements;
+  const out = form.querySelector("output");
+  const add = form.querySelector("#tailscale");
+  const tailscale = "100.64.0.0/10";
+  access.value = config.mode;
+  ranges.value = config.ranges;
+  code.parentElement.hidden = !settings.totp;
+  code.required = settings.totp;
+  function update() {
+    const custom = access.value === "custom";
+    form.querySelector("#network-custom").hidden = !custom;
+    ranges.required = custom;
+    add.disabled = ranges.value.split("\n").some(line => line.trim() === tailscale);
+    form.querySelector("#network-notice").hidden = access.value === "local";
+    const secure = settings.mode !== "standard" || settings.recipient;
+    const warning = form.querySelector("#network-warning");
+    warning.dataset.label = secure ? "networkHttps" : "networkHttp";
+    warning.textContent = t[warning.dataset.label];
+    const urls = secure ? config.secureUrls :
+      custom ? [...config.tailscale, ...config.urls] : config.urls;
+    form.querySelector("#network-urls").hidden = !urls.length;
+    form.querySelector("#network-address").textContent = urls.join("\n");
+    out.textContent = "";
+  }
+  update();
+  form.oninput = update;
+  add.onclick = () => {
+    ranges.value = [ranges.value.trim(), tailscale].filter(Boolean).join("\n");
+    update();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const button = form.querySelector(".primary");
+    button.disabled = true;
+    try {
+      settings.network = await call("network", {
+        ...credentials(form), mode: access.value, ranges: ranges.value.trim(),
+      });
+      network(node);
+      out.textContent = t.networkSaved;
+    } catch (err) {
+      out.textContent = errorText(err);
+    } finally {
+      password.value = code.value = "";
+      button.disabled = false;
     }
   };
 }

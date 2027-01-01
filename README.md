@@ -154,6 +154,7 @@ python -m drive serve
 | `status` | Muestra la cola, la última copia de la base de datos y las esperas de Telegram |
 | `web-setup [--site URL]` | Restablece el acceso web y cierra sus sesiones |
 | `logout` | Cierra la sesión de Telegram |
+| `network-reset` | Vuelve a Solo este equipo y desactiva el servidor HTTPS integrado para el siguiente arranque. No cambia `TD_LISTEN` |
 | `privacy-reset --confirm` | Vuelve a Estándar, cancela las subidas privadas incompletas, cierra las sesiones y pausa la copia de la base de datos |
 | `purge --confirm` | Elimina de Telegram los bloques retirados hace más de 7 días |
 
@@ -176,19 +177,52 @@ Para todos menos `status`, detén antes el servidor.
 |---|---|---|
 | `TD_HOME` | `state` (Docker: `/state`) | Carpeta de datos |
 | `TD_KEY_DIR` | `~/.local/share/tgvault` (Docker: `/keys`) | Directorio de la clave del servidor en Linux y macOS. Elígelo antes de activar el cifrado y mantenlo fuera de `TD_HOME` |
-| `TD_LISTEN` | `127.0.0.1:5212` (Docker: `0.0.0.0:5212`) | Dirección y puerto de escucha. Para IPv6 usa corchetes, por ejemplo `[::1]:5212` |
+| `TD_LISTEN` | `127.0.0.1:5212` (Docker: `0.0.0.0:5212`) | Si se define, sustituye el ajuste de Preferencias. Para IPv6 usa corchetes, por ejemplo `[::1]:5212` |
 | `TD_SITE` | `http://127.0.0.1:5212` | URL pública, usada por `init` y `web-setup` |
 | `TD_TRUSTED_PROXIES` | Vacío | IP de los proxies de confianza separadas por comas |
 | `TEST_INDEX` | Vacío | Solo para pruebas. Ruta de una base de datos de T-Drive de prueba |
 
 Los enlaces se abren en el origen del navegador. Usa una misma dirección para conservar las preferencias y la sesión.
 
+### Conectarse desde otro dispositivo
+
+Abre [TGVault en este equipo](http://127.0.0.1:5212) y entra en **Ajustes → Preferencias → Quién puede conectarse a TGVault**.
+
+- **Solo este equipo** es la opción inicial. Escucha en `127.0.0.1`.
+- **Mi red local** permite entrar desde los móviles y ordenadores de casa o de la oficina. Tras guardar, abre en el otro dispositivo la dirección que aparece en Preferencias, por ejemplo `http://192.168.1.20:5212`. Si ves varias, usa la de la red que compartís.
+- **Personalizado** admite una IPv4 privada o una red CIDR por línea. Escribe la IP del dispositivo que se va a conectar, por ejemplo `192.168.1.35`, o su red, como `192.168.1.0/24`. **Añadir Tailscale** incluye todo el rango `100.64.0.0/10`. Para permitir un solo dispositivo, escribe solo su IP.
+
+Confirma la contraseña de TGVault y, si usas la verificación en dos pasos, el código. El cambio se aplica al guardar. Si el puerto está ocupado, se mantiene el ajuste anterior. Puede que tengas que permitir el puerto TCP 5212 en el Firewall de Windows para redes privadas. TGVault no cambia el firewall.
+
+En **Estándar**, por HTTP la contraseña y los archivos viajan sin cifrar. En **Aumentada** y **Máxima** necesitas HTTPS para conectarte por la red. Puedes usar el servidor HTTPS integrado o un proxy.
+
+Si has definido `TD_LISTEN`, como en Docker, la opción queda bloqueada. Controla el acceso en el proxy o el firewall. Docker puede ocultar la IP del dispositivo.
+
+Para recuperar el acceso local, detén TGVault y ejecuta `.\TGVault.cmd network-reset` en Windows o `python -m drive network-reset` en Linux y macOS. Quita `TD_LISTEN` si está definido y vuelve a arrancar.
+
+### HTTPS en Aumentada y Máxima
+
+En el equipo que ejecuta TGVault, abre **Preferencias**, entra en **Aumentada** o **Máxima** y despliega **Conexión HTTPS (SSL/TLS)**. El servidor y su certificado son comunes a los dos modos.
+
+1. Marca **Activar el servidor HTTPS de TGVault** y elige **Configuración automática**.
+2. Confirma la contraseña y el segundo factor si lo usas. El servidor empieza a escuchar en el puerto TCP 5213 con los mismos permisos de red que el 5212.
+3. Pulsa **Descargar certificado raíz** en ese equipo. Instala `TGVault-CA.crt` como certificado de confianza en los dispositivos que vayas a usar. Transfiérelo por un medio de confianza. TGVault no modifica los certificados de tu sistema ni abre el firewall.
+4. Abre [https://localhost:5213](https://localhost:5213) en el servidor. Desde otro dispositivo, usa la dirección HTTPS que aparece en Preferencias. Si el navegador muestra un aviso, comprueba el certificado y la dirección antes de introducir la contraseña.
+
+Por defecto puedes seguir usando HTTP en localhost. Para exigir HTTPS también en este equipo, entra por HTTPS y marca la opción en cada modo que quieras proteger. Si usas una llave de acceso, conserva el nombre de dominio con el que la registraste.
+
+Con **Configuración manual**, coloca la cadena de certificados en `TD_HOME/instance/tls/cert.pem` y la clave privada sin contraseña en `TD_HOME/instance/tls/key.pem`. Usa formato PEM y un certificado válido para los nombres o IP de acceso. Al renovarlo, vuelve a guardar la configuración. Para cambiar el tipo de certificado o apagar el servidor HTTPS, desactiva primero la exigencia de HTTPS local en ambos modos.
+
+Si utilizas `TD_LISTEN`, como en Docker, configura HTTPS en un proxy externo.
+
 <details>
-<summary><b>Acceso remoto con HTTPS</b></summary>
+<summary><b>Acceso remoto con un proxy HTTPS</b></summary>
 
 1. Coloca un proxy inverso HTTPS en el mismo servidor.
 2. Define `TD_SITE=https://drive.ejemplo.org` antes de `init`. En una instalación existente, usa `web-setup --site`.
-3. Permite en el proxy cuerpos de al menos 33 MiB y ajusta los tiempos de espera.
+3. Indica en `TD_TRUSTED_PROXIES` la IP del proxy. Conserva `Host` y `Origin`, y sobrescribe `X-Forwarded-Proto` y `X-Forwarded-For` con el protocolo y la IP del cliente.
+4. Si gestionas la red en Preferencias, permite la IP del cliente. Para gestionar el acceso fuera de TGVault, fija `TD_LISTEN` a la interfaz interna y limita el acceso en el proxy.
+5. Permite en el proxy cuerpos de al menos 33 MiB y ajusta los tiempos de espera.
 
 El inicio de sesión admite ocho fallos por minuto y dirección IP. Configura `TD_TRUSTED_PROXIES` solo si el proxy inmediato establece o añade la IP real del cliente al final de `X-Forwarded-For`. Sin esa configuración se usa la IP de la conexión.
 

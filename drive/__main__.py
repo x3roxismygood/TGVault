@@ -190,6 +190,7 @@ async def main():
     sub.add_parser("logout")
     sub.add_parser("status")
     sub.add_parser("serve")
+    sub.add_parser("network-reset", help="Vuelve a permitir solo este equipo")
     sub.add_parser("start", help="Vincular si hace falta y arrancar el servidor")
     sub.add_parser(
         "privacy-reset",
@@ -279,6 +280,15 @@ async def main():
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
                 raise ValueError("Instancia incompleta. Revisa la copia de seguridad")
+            if args.action == "network-reset":
+                with db:
+                    db.execute(
+                        "DELETE FROM td_meta WHERE name IN ('network','tls','https_enhanced','https_maximum')"
+                    )
+                print("Acceso restablecido a Solo este equipo.")
+                if "TD_LISTEN" in os.environ:
+                    print("Quita TD_LISTEN para aplicar este ajuste al arrancar.")
+                return
             if args.action == "privacy-reset":
                 print(
                     "Los archivos privados anteriores siguen necesitando su clave original."

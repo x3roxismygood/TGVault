@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
 from .catalog import BLOCK, meta, set_meta
 from .gateway import sha, write_block
+from .network import NETWORK
 
 # X-Wing ciphertext, AES-GCM IV and tag. One complete frame per upload part.
 OVERHEAD = 1120 + 12 + 16
@@ -156,6 +157,7 @@ class Preferences:
                 "method": meta(self.db, "key_method", ""),
                 "index_id": meta(self.db, "index_id") or meta(self.db, "instance"),
                 "totp": bool(meta(self.db, "totp")),
+                "network": await request.app[NETWORK].settings(request),
                 "restore": bool(meta(self.db, "restore_pending")),
                 "sessions": [
                     dict(r)
