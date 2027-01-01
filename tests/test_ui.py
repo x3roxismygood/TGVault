@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import secrets
 import tarfile
@@ -6,13 +7,14 @@ import zipfile
 from contextlib import closing
 from urllib.parse import urljoin
 
+import png
 import pytest
 from aiohttp import ClientSession, CookieJar
 
 from drive.catalog import LEGACY_SCHEME, create, meta, node, open_db, set_meta
 from drive.files import change, client_scheme, describe, listing, resolve, uri_for
 from drive.gateway import Gateway
-from drive.tgvault import WEB, credentials, running, setup
+from drive.tgvault import WEB, credentials, profile_photo, running, setup
 
 
 def test_only_frontend_is_distributed():
@@ -279,8 +281,27 @@ def test_previous_version_can_login_after_upgrade(tmp_path, with_sid):
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
+@pytest.fixture
+def avatar_png():
+    buf = io.BytesIO()
+    writer = png.Writer(512, 512, greyscale=False, alpha=True)
+    writer.write(buf, [bytes([25, 157, 227, 128]) * 512] * 512)
+    return buf.getvalue()
+
+
+def test_profile_photo(avatar_png):
+    photo = profile_photo(avatar_png)
+    width, height, rows, info = png.Reader(bytes=photo).read()
+    assert width == height == 400
+    assert info["alpha"] and next(iter(rows))[3] == 128
+    with pytest.raises(ValueError):
+        profile_photo(avatar_png[: len(avatar_png) // 2])
+
+
 @pytest.mark.asyncio
-async def test_username_upgrade_and_photo(tmp_path, monkeypatch, unused_tcp_port):
+async def test_username_upgrade_and_photo(
+    tmp_path, monkeypatch, unused_tcp_port, avatar_png
+):
     address = f"127.0.0.1:{unused_tcp_port}"
     monkeypatch.setenv("TD_LISTEN", address)
     site = "http://" + address
@@ -317,7 +338,7 @@ async def test_username_upgrade_and_photo(tmp_path, monkeypatch, unused_tcp_port
             assert (await (await c.put(path, data=b"bad", headers=headers)).json())[
                 "code"
             ] != 0
-            assert (await (await c.put(path, data=original, headers=headers)).json())[
+            assert (await (await c.put(path, data=avatar_png, headers=headers)).json())[
                 "code"
             ] == 0
             saved = await (await c.get(avatar)).read()

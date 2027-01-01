@@ -9,6 +9,7 @@ from aiohttp import web
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
+from qrcode.image.pure import PyPNGImage
 
 from .catalog import meta, set_meta
 from .gateway import sha
@@ -77,7 +78,7 @@ def factor(gw, enrollment, sid, action, code):
         totp = TOTP(secret, 6, hashes.SHA1(), 30)
         uri = totp.get_provisioning_uri(meta(db, "username"), "TGVault")
         image = io.BytesIO()
-        qrcode.make(uri, box_size=4).save(image, format="PNG")
+        qrcode.make(uri, box_size=4, image_factory=PyPNGImage).save(image)
         enrollment[sid] = (secret, time.time() + 300)
         return {
             "secret": base64.b32encode(secret).decode(),

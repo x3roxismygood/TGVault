@@ -4,7 +4,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import io
 import json
 import mimetypes
 import os
@@ -22,9 +21,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
+import pyvips
 from aiohttp import web
 from cryptography.exceptions import InvalidTag
-from PIL import Image
 
 from .account import factor, replace_codes, verify_factor
 from .backup import (
@@ -204,16 +203,16 @@ def private(obj):
 
 def profile_photo(body):
     try:
-        with Image.open(io.BytesIO(body), formats=["PNG"]) as image:
-            if max(image.size) > 4096 or image.width != image.height:
-                raise ValueError("Recorta una foto cuadrada de hasta 4096 píxeles")
-            image.thumbnail((400, 400))
-            photo = image.convert("RGBA")
-            photo.info.clear()
-            out = io.BytesIO()
-            photo.save(out, format="PNG")
-            return out.getvalue()
-    except (OSError, Image.DecompressionBombError) as exc:
+        image = pyvips.Image.pngload_buffer(
+            body, access="sequential", fail_on="warning"
+        )
+        if image.width > 4096 or image.width != image.height:
+            raise ValueError("Recorta una foto cuadrada de hasta 4096 píxeles")
+        photo = image.thumbnail_image(400, size="down").colourspace("srgb")
+        if not photo.hasalpha():
+            photo = photo.addalpha()
+        return photo.pngsave_buffer(keep="none", bitdepth=8)
+    except pyvips.Error as exc:
         raise ValueError("La foto no es válida") from exc
 
 

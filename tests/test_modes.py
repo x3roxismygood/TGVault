@@ -1,10 +1,10 @@
 import base64
-import io
 import secrets
 import time
 from contextlib import closing
 from unittest.mock import AsyncMock
 
+import png
 import pytest
 import pytest_asyncio
 import qrcode
@@ -12,7 +12,6 @@ from aiohttp import ClientSession, CookieJar
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
-from PIL import Image
 
 from drive.catalog import meta, open_db, set_meta
 from drive.gateway import Gateway, master_path, sha
@@ -126,9 +125,15 @@ async def test_sessions_totp_and_password(account):
     enrollment = await response.json()
     totp = TOTP(base64.b32decode(enrollment["secret"]), 6, hashes.SHA1(), 30)
     uri = totp.get_provisioning_uri("user", "TGVault")
-    expected = qrcode.make(uri, box_size=4).get_image()
-    with Image.open(io.BytesIO(base64.b64decode(enrollment["qr"]))) as qr:
-        assert qr.copy() == expected
+    expected = qrcode.QRCode()
+    expected.add_data(uri)
+    matrix = expected.get_matrix()
+    qr = png.Reader(bytes=base64.b64decode(enrollment["qr"]))
+    width, height, rows, info = qr.read()
+    assert width == height == len(matrix) * 4
+    assert info["greyscale"] and info["bitdepth"] == 1
+    for y, row in enumerate(rows):
+        assert list(row) == [not dark for dark in matrix[y // 4] for _ in range(4)]
     otp = totp.generate(int(time.time())).decode()
     response = await client.post(
         path + "enable", json={"password": password, "code": otp}
