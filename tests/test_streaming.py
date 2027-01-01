@@ -97,3 +97,22 @@ async def test_interrupted_large_range_closes_temporary_file(tmp_path):
             b"".join([data async for data in gw.chunks("range", 117, len(blob) - 13)])
             == blob[117:-13]
         )
+
+
+@pytest.mark.asyncio
+async def test_seek_cancels_previous_range(tmp_path, monkeypatch):
+    from aiohttp import ClientConnectionResetError
+    from aiohttp.test_utils import make_mocked_request
+
+    async def disconnect(response, data):
+        raise ClientConnectionResetError("Cannot write to closing transport")
+
+    with closing(open_db(tmp_path)) as db:
+        gw = Gateway(tmp_path, db, None)
+        await gw.put("video", None, 1, bytes(1024**2))
+        before = set(gw.spool.iterdir())
+        monkeypatch.setattr(web.StreamResponse, "write", disconnect)
+        req = make_mocked_request("GET", "/video", headers={"Range": "bytes=0-"})
+        res = await gw.read(req, "video")
+        assert res.status == 206 and not res.keep_alive
+        assert gw.readers == 0 and set(gw.spool.iterdir()) == before

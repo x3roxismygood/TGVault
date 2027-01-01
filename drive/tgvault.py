@@ -74,7 +74,17 @@ from .files import (
 from .gateway import Gateway, sha
 from .i18n import LANGUAGES, error_message, label, language
 from .network import LOCAL, NETWORK, Network
-from .privacy import HTTPS, OVERHEAD, SAFE, Preferences, context, protected, validate
+from .privacy import (
+    HTTPS,
+    OVERHEAD,
+    SAFE,
+    Preferences,
+    context,
+    overhead,
+    protected,
+    validate,
+)
+from .transfers import Download
 
 DEFAULT_PORT = 5212
 DESCRIPTION = "Tus archivos en Telegram"
@@ -238,6 +248,7 @@ class UI:
         self.failures = {}
         self.network = Network(self.db, *listen_address())
         self.links = {}
+        self.downloads = {}
         self.legacy_transfers = 0
         self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
@@ -840,6 +851,14 @@ class UI:
                 True,
                 scheme=client_scheme(req.query.get("uri", "")),
             )
+        if op.startswith(("GET file/transfer/", "DELETE file/transfer/")):
+            ticket = op.split("/")[-1]
+            progress = self.downloads.get((sid, ticket))
+            if not progress:
+                return {"state": "preparing"}
+            if req.method == "DELETE":
+                progress.cancel()
+            return progress.status()
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
             with self.gw.receiving_block(uid):
@@ -1024,7 +1043,7 @@ class UI:
             raise web.HTTPGone()
         _, item, key, download, sid = link
         row = self.db.execute(
-            "SELECT name FROM entries WHERE id=? AND source=?",
+            "SELECT name,size FROM entries WHERE id=? AND source=?",
             (item, key),
         ).fetchone()
         if (
@@ -1061,7 +1080,37 @@ class UI:
             headers["X-TGV-Context"] = token
         if req.method == "GET":
             self.links[req.match_info["token"]] = (time.time() + 900, *link[1:])
-        return await self.gw.read(req, key, headers)
+        ticket = getattr(req, "query", {}).get("transfer")
+        if not ticket or req.method != "GET" or not download:
+            return await self.gw.read(req, key, headers)
+        if not re.fullmatch(r"[a-f0-9-]{36}", ticket):
+            raise web.HTTPBadRequest()
+        handle = (sid, ticket)
+        if handle not in self.downloads:
+            now = time.monotonic()
+            self.downloads = {
+                k: v
+                for k, v in self.downloads.items()
+                if v.tasks or now - v.updated < 600
+            }
+            if len(self.downloads) >= 128:
+                idle = next((k for k, v in self.downloads.items() if not v.tasks), None)
+                if idle is None:
+                    raise web.HTTPServiceUnavailable()
+                del self.downloads[idle]
+            self.downloads[handle] = Download(
+                key, row["size"], overhead(token) if token else 0
+            )
+        progress = self.downloads[handle]
+        if progress.key != key or progress.state == "cancelled":
+            raise web.HTTPGone()
+        task = asyncio.current_task()
+        progress.tasks.add(task)
+        try:
+            return await self.gw.read(req, key, headers, progress=progress)
+        finally:
+            progress.tasks.discard(task)
+            progress.updated = time.monotonic()
 
     async def static(self, req):
         name = req.match_info["name"]
@@ -1203,4 +1252,7 @@ async def running(root, db, remote):
                     await renewal
         finally:
             await runner.cleanup()
+            ahead = gw.ahead
             gw.clear_cache()
+            if ahead:
+                await asyncio.gather(ahead[2], return_exceptions=True)

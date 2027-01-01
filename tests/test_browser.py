@@ -648,14 +648,14 @@ async def test_protected_download(
                     await update_worker("upload")
                 return await upload(gw, uid, index, body, sealed)
 
-            async def during_download(gw, req, key, headers):
+            async def during_download(gw, req, key, headers, *, progress=None):
                 if (
                     changes == ["upload"]
                     and req.method == "GET"
                     and "X-TGV-Context" in headers
                 ):
                     await update_worker("download")
-                return await read(gw, req, key, headers)
+                return await read(gw, req, key, headers, progress=progress)
 
             monkeypatch.setattr(tgvault, "upload", during_upload)
             monkeypatch.setattr(Gateway, "read", during_download)

@@ -28,7 +28,9 @@ from .catalog import DB_NAME, OLD_DB, meta, set_meta
 from .console import prompt
 from .database import DB_ERRORS
 from .gateway import sha
+from .transfers import current_download
 
+PACKET = 512 * 1024
 BACKUP_NAMES = (DB_NAME + ".tgv", OLD_DB + ".tgv")
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
@@ -333,17 +335,29 @@ class Telegram:
     def __init__(self, client, owner, db):
         self.client, self.owner, self.db = client, owner, db
         self.lock = asyncio.Lock()
+        self.downloads = asyncio.Semaphore(2)
+        self.requests = asyncio.Lock()
+        self.next_read = self.spacing = 0.0
+        self.paused_until = 0
 
     @asynccontextmanager
-    async def transfer(self):
-        async with self.lock:
+    async def transfer(self, *, reading=False):
+        async with self.downloads if reading else self.lock:
             if time.time() < int(meta(self.db, "wait_until", 0)):
                 raise TimeoutError("Pausa de Telegram")
             try:
                 yield
             except WAITS as exc:
-                cooldown(self.db, exc)
+                self.pause(exc)
                 raise
+
+    def pause(self, exc):
+        cooldown(self.db, exc)
+        self.paused_until = int(meta(self.db, "wait_until"))
+
+    def check_wait(self):
+        if self.paused_until > time.time():
+            raise TimeoutError("Pausa de Telegram")
 
     async def send(self, payload, local):
         async with self.transfer():
@@ -447,22 +461,104 @@ class Telegram:
             raise OSError("El documento de Telegram ha cambiado")
         return msg
 
+    @asynccontextmanager
+    async def read_request(self):
+        async with self.requests:
+            while True:
+                delay = max(
+                    self.paused_until - time.time(), self.next_read - time.monotonic()
+                )
+                if delay <= 0:
+                    break
+                await asyncio.sleep(delay)
+            self.next_read = time.monotonic() + self.spacing
+            yield
+
     async def download(self, part):
-        async with self.transfer():
-            msg = await self.resolve(part)
-            return await self.client.download_media(msg, file=bytes)
+        async with self.transfer(reading=True):
+            progress = current_download.get()
+            target = bytearray()
+            for attempt in range(3):
+                self.check_wait()
+                try:
+                    msg = await self.resolve(part)
+                    if msg.file.size <= PACKET:
+                        async with self.read_request():
+                            result = await self.client.download_media(msg, file=bytes)
+                        if not result or len(result) != msg.file.size:
+                            raise OSError("Documento incompleto")
+                        if progress:
+                            progress.receiving(part["size"] - progress.overhead)
+                        return result
+                    await self.read_document(msg, target, progress)
+                    return target
+                except (
+                    errors.FileReferenceExpiredError,
+                    errors.FilerefUpgradeNeededError,
+                    errors.FileReferenceInvalidError,
+                    ConnectionError,
+                    TimeoutError,
+                    errors.TimedOutError,
+                ):
+                    if attempt == 2:
+                        raise
+                    self.check_wait()
+                    if progress:
+                        progress.state = "retrying"
+                    await asyncio.sleep(0.5 * 2**attempt)
+                    if progress:
+                        progress.state = "downloading"
+
+    async def read_document(self, msg, target, progress):
+        size = msg.file.size
+        # Tras un corte solo se repite la petición incompleta. La referencia
+        # se renueva volviendo a resolver el mismo mensaje y documento.
+        for attempt in range(3):
+            offset = len(target)
+            try:
+                async with self.client.iter_download(
+                    msg.media,
+                    offset=offset,
+                    limit=(size - offset + PACKET - 1) // PACKET,
+                    stride=PACKET,
+                    request_size=PACKET,
+                ) as stream:
+                    chunks = aiter(stream)
+                    while offset < size:
+                        async with self.read_request():
+                            packet = await anext(chunks, None)
+                        if not packet or len(packet) != min(PACKET, size - offset):
+                            raise OSError("Documento incompleto")
+                        target.extend(packet)
+                        if progress:
+                            progress.receiving(
+                                len(packet) - (progress.overhead if not offset else 0)
+                            )
+                        offset += len(packet)
+                return
+            except WAITS as exc:
+                if attempt == 2:
+                    raise
+                self.pause(exc)
+                self.spacing = min(1.0, max(0.125, self.spacing * 1.5))
+                if progress:
+                    progress.state = "retrying"
+                while (delay := self.paused_until - time.time()) > 0:
+                    await asyncio.sleep(delay)
+                if progress:
+                    progress.state = "downloading"
 
     async def legacy(self, part, start, end):
-        async with self.transfer():
+        async with self.transfer(reading=True):
             msg = await self.resolve(part)
-        block = 512 * 1024
+        block = PACKET
         offset = start // block * block
         async with self.client.iter_download(
             msg.media, offset=offset, request_size=block
         ) as stream:
             iterator = aiter(stream)
             while offset < end:
-                async with self.transfer():
+                async with self.transfer(reading=True), self.read_request():
                     data = await anext(iterator, None)
                 if not data:
                     raise OSError("Documento incompleto")
@@ -507,8 +603,16 @@ async def upload_one(gw):
         return False
     path = gw.spool / part["local"]
     try:
-        payload = await asyncio.to_thread(path.read_bytes)
-        gw.decrypt(part, payload)
+        try:
+            payload = await asyncio.to_thread(path.read_bytes)
+            await gw.verify(part, payload)
+        except (FileNotFoundError, ValueError):
+            with db:
+                db.execute(
+                    "UPDATE td_parts SET error='Corrupt',retry=? WHERE local=?",
+                    (2**63 - 1, part["local"]),
+                )
+            return True
         # En Estándar la base de datos basta para representar un archivo vacío.
         if not payload:
             with db:

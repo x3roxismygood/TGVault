@@ -8,14 +8,15 @@ import shutil
 import tempfile
 import time
 import uuid
-from collections import Counter
-from contextlib import aclosing, contextmanager
+from collections import Counter, OrderedDict
+from contextlib import ExitStack, aclosing, contextmanager
 
 from aiohttp import web
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .catalog import meta
 from .i18n import label
+from .transfers import current_download
 
 
 def sha(data):
@@ -85,7 +86,13 @@ class Gateway:
         self.slots = asyncio.Semaphore(2)
         self.readers = 0
         self.receiving = Counter()
-        self.cached = None
+        self.read_slots = asyncio.Semaphore(2)
+        self.direct = False
+        self.ahead = None
+        self.prefetched = None
+        self.loading = {}
+        self.waiters = Counter()
+        self.cached = OrderedDict()
         self.expiry = None
 
     def load_key(self):
@@ -118,7 +125,11 @@ class Gateway:
     def clear_cache(self):
         if self.expiry:
             self.expiry.cancel()
-        self.cached = self.expiry = None
+        self.cached.clear()
+        self.prefetched = self.expiry = None
+        if self.ahead:
+            self.ahead[2].cancel()
+            self.ahead = None
 
     def abort(self, key, uid):
         if self.db.execute(
@@ -127,7 +138,7 @@ class Gateway:
             self.db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
 
     def retire(self, key, *, keep=False):
-        if self.cached and self.cached[0][0] == key:
+        if self.cached and next(iter(self.cached))[0] == key:
             self.clear_cache()
         if keep:
             if self.db.execute(
@@ -203,23 +214,44 @@ class Gateway:
         self.publish(key, parts, etag)
         self.abort(key, uid)
 
-    def decrypt(self, part, payload):
-        aad = f"{part['key']}/{part['num']}".encode()
+    async def verify(self, part, payload):
         fmt = self.db.execute(
             "SELECT mode,generation FROM td_formats WHERE key=?", (part["key"],)
         ).fetchone()
+        if (
+            not fmt
+            and self.db.execute(
+                "SELECT 1 FROM td_uploads WHERE key=?", (part["key"],)
+            ).fetchone()
+        ):
+            fmt = ("standard", None)
         if not fmt or fmt[0] not in ("inherited", "standard", "enhanced", "maximum"):
             raise ValueError("Formato de bloque desconocido")
-        plain = (
-            self.keys[fmt[1]].decrypt(payload[:12], payload[12:], aad)
-            if fmt[0] == "inherited"
-            else payload
-        )
+        cipher = self.keys[fmt[1]] if fmt[0] == "inherited" else None
+        if len(payload) >= WINDOW:
+            return await asyncio.to_thread(self.decrypt, part, payload, cipher)
+        return self.decrypt(part, payload, cipher)
+
+    def decrypt(self, part, payload, cipher):
+        plain = payload
+        if cipher:
+            aad = f"{part['key']}/{part['num']}".encode()
+            plain = cipher.decrypt(payload[:12], payload[12:], aad)
         if len(plain) != part["size"] or sha(plain) != part["digest"]:
             raise ValueError("Bloque dañado")
         return plain
 
-    async def load_part(self, part, partial):
+    async def fetch_part(self, part, progress):
+        if self.remote is None:
+            raise ConnectionError("Telegram sin conexión")
+        marker = current_download.set(progress)
+        try:
+            payload = await self.remote.download(part)
+            return await self.verify(part, payload)
+        finally:
+            current_download.reset(marker)
+
+    async def load_part(self, part, partial, progress=None):
         key = part["key"]
         if part["local"]:
             try:
@@ -233,54 +265,125 @@ class Gateway:
                 if not part:
                     raise FileNotFoundError("Bloque retirado") from None
             else:
-                return self.decrypt(part, payload)
+                return await self.verify(part, payload)
         identity = (key, part["num"], part["message"], part["document"], part["digest"])
-        if partial and self.cached and self.cached[0] == identity:
-            return self.cached[1]
-        if self.remote is None:
-            raise OSError("Telegram sin conexión")
-        plain = self.decrypt(part, await self.remote.download(part))
+        if (partial or self.prefetched == identity) and identity in self.cached:
+            self.prefetched = None
+            self.cached.move_to_end(identity)
+            return self.cached[identity]
+        if identity in self.loading:
+            task = self.loading[identity]
+        else:
+            task = asyncio.create_task(self.fetch_part(part, progress))
+            self.loading[identity] = task
+        self.waiters[identity] += 1
+        try:
+            plain = await asyncio.shield(task)
+        finally:
+            self.waiters[identity] -= 1
+            if not self.waiters[identity]:
+                del self.waiters[identity], self.loading[identity]
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
         if (
             partial
             and self.db.execute(
                 "SELECT 1 FROM td_objects WHERE key=?", (key,)
             ).fetchone()
         ):
-            self.clear_cache()
-            self.cached = (identity, plain)
-            self.expiry = asyncio.get_running_loop().call_later(15, self.clear_cache)
+            if self.cached and next(iter(self.cached))[0] != key:
+                self.cached.clear()
+            self.cached[identity] = plain
+            if len(self.cached) > 2:
+                self.cached.popitem(last=False)
+            if self.expiry:
+                self.expiry.cancel()
+            self.expiry = asyncio.get_running_loop().call_later(60, self.clear_cache)
         return plain
 
-    async def windows(self, part, start, end):
-        partial = start > 0 or end < part["size"]
-        if end - start <= WINDOW:
-            async with self.slots:
-                data = (await self.load_part(part, partial))[start:end]
-            yield data
+    async def preload(self, part, progress):
+        async with self.read_slots:
+            value = await self.load_part(part, True, progress)
+            self.prefetched = (
+                part["key"],
+                part["num"],
+                part["message"],
+                part["document"],
+                part["digest"],
+            )
+            return value
+
+    def anticipate(self, part, progress):
+        if self.ahead or self.read_slots.locked():
             return
-        with tempfile.TemporaryFile(dir=self.spool) as file:
-            cipher = AESGCM(AESGCM.generate_key(bit_length=256))
-            async with self.slots:
-                plain = await self.load_part(part, partial)
-                writer = asyncio.create_task(
-                    asyncio.to_thread(stage_reader, file, cipher, plain, start, end)
-                )
-                del plain
-                try:
-                    await asyncio.shield(writer)
-                except asyncio.CancelledError:
-                    # No cerrar el archivo ni liberar el turno mientras el hilo escribe.
-                    await writer
-                    raise
+        following = self.db.execute(
+            "SELECT * FROM td_parts WHERE key=? AND num=?",
+            (part["key"], part["num"] + 1),
+        ).fetchone()
+        if not following or following["legacy"] or following["local"]:
+            return
+        task = asyncio.create_task(self.preload(following, progress))
+        self.ahead = (part["key"], part["num"] + 1, task, progress)
+        if progress:
+            progress.tasks.add(task)
+            task.add_done_callback(progress.tasks.discard)
+
+        def done(t):
+            if not t.cancelled():
+                t.exception()
+            if self.ahead and self.ahead[2] is t:
+                self.ahead = None
+
+        task.add_done_callback(done)
+
+    async def windows(
+        self, part, start, end, *, cache=False, progress=None, more=False
+    ):
+        partial = cache or start > 0 or end < part["size"]
+        # La lectura normal usa un solo bloque en memoria. Si el cliente se
+        # detiene, los demás lectores pueden seguir por el temporal cifrado.
+        with ExitStack() as stack:
+            async with self.read_slots:
+                plain = await self.load_part(part, partial, progress)
+                if end - start <= WINDOW or not self.direct:
+                    if end - start > WINDOW:
+                        self.direct = True
+                        stack.callback(setattr, self, "direct", False)
+                    data = plain[start:end] if end - start <= WINDOW else plain
+                    del plain
+                    file = None
+                else:
+                    file = stack.enter_context(tempfile.TemporaryFile(dir=self.spool))
+                    cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+                    writer = asyncio.create_task(
+                        asyncio.to_thread(stage_reader, file, cipher, plain, start, end)
+                    )
+                    del plain
+                    try:
+                        await asyncio.shield(writer)
+                    except asyncio.CancelledError:
+                        await writer
+                        raise
+            if more:
+                self.anticipate(part, progress)
+            if end - start <= WINDOW:
+                yield data
+                return
             for number, offset in enumerate(range(start, end, WINDOW)):
                 count = min(WINDOW, end - offset)
-                yield cipher.decrypt(
-                    number.to_bytes(12, "big"),
-                    await asyncio.to_thread(file.read, count + 16),
-                    None,
-                )
+                if file is None:
+                    yield data[offset : offset + count]
+                else:
+                    yield cipher.decrypt(
+                        number.to_bytes(12, "big"),
+                        await asyncio.to_thread(file.read, count + 16),
+                        None,
+                    )
 
-    async def chunks(self, key, start, end):
+    async def chunks(
+        self, key, start, end, *, progress=None, cache=False, anticipate=False
+    ):
         # La saturación se comunica sin esperar ni ocupar turnos de subida.
         if self.readers >= self.max_readers:
             raise web.HTTPServiceUnavailable(
@@ -290,15 +393,36 @@ class Gateway:
         try:
             pos = 0
             number = 0
+            if start:
+                first = self.db.execute(
+                    "SELECT size FROM td_parts WHERE key=? AND num=1", (key,)
+                ).fetchone()
+                if not first or not first[0]:
+                    if not self.db.execute(
+                        "SELECT 1 FROM td_objects WHERE key=?", (key,)
+                    ).fetchone():
+                        return
+                    raise OSError("Falta el primer bloque")
+                number = start // first[0]
+                pos = number * first[0]
+            if (
+                self.ahead
+                and self.ahead[0] == key
+                and self.ahead[1] != number + 1
+                and self.ahead[3] is progress
+            ):
+                self.ahead[2].cancel()
             while pos < end:
                 parts = self.db.execute(
                     "SELECT * FROM td_parts WHERE key=? AND num>? ORDER BY num LIMIT 64",
                     (key, number),
                 ).fetchall()
                 if not parts:
-                    break
+                    raise OSError("Descarga truncada")
                 for part in parts:
-                    number = part["num"]
+                    if part["num"] != number + 1:
+                        raise OSError("Falta un bloque")
+                    number += 1
                     a, b = max(start - pos, 0), min(end - pos, part["size"])
                     pos += part["size"]
                     if a >= b:
@@ -308,16 +432,25 @@ class Gateway:
                             raise OSError("Telegram sin conexión")
                         source = self.remote.legacy(part, a, b)
                     else:
-                        source = self.windows(part, a, b)
+                        source = self.windows(
+                            part,
+                            a,
+                            b,
+                            cache=cache,
+                            progress=progress,
+                            more=pos < end or anticipate,
+                        )
                     async with aclosing(source) as stream:
                         async for data in stream:
+                            if progress and part["legacy"]:
+                                progress.receiving(len(data))
                             yield data
                     if pos >= end:
                         return
         finally:
             self.readers -= 1
 
-    async def read(self, req, key, extra_headers=None):
+    async def read(self, req, key, extra_headers=None, *, progress=None):
         obj = self.db.execute("SELECT * FROM td_objects WHERE key=?", (key,)).fetchone()
         if not obj:
             raise web.HTTPNotFound()
@@ -335,29 +468,100 @@ class Gateway:
             headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
         res = web.StreamResponse(status=206 if partial else 200, headers=headers)
         if req.method == "HEAD" or not size:
+            if progress and req.method == "GET":
+                progress.state = "sent"
             return res
         remaining = end - start
+        # Un salto de vídeo puede cerrar la petición antes de la primera escritura.
+        transport = getattr(req, "transport", None)
+        reader = asyncio.current_task()
+        loop = asyncio.get_running_loop()
+
+        def connected():
+            nonlocal watch
+            if transport.is_closing():
+                reader.cancel()
+            else:
+                watch = loop.call_later(0.25, connected)
+
+        watch = loop.call_later(0.25, connected) if transport else None
         try:
-            async with aclosing(self.chunks(key, start, end)) as chunks:
+            async with aclosing(
+                self.chunks(
+                    key,
+                    start,
+                    end,
+                    progress=progress,
+                    cache=bool(partial and not progress),
+                    anticipate=bool(progress and req.headers.get("X-TGV-Next") == "1"),
+                )
+            ) as chunks:
                 while remaining:
                     data = await anext(chunks, None)
                     if not data:
                         break
                     async with asyncio.timeout(60):
-                        if not res.prepared:
-                            await res.prepare(req)
-                        await res.write(data)
+                        try:
+                            if not res.prepared:
+                                await res.prepare(req)
+                            await res.write(data)
+                        except ConnectionError:
+                            # El reproductor cancela la petición al saltar a otra posición.
+                            if progress:
+                                progress.state = "cancelled"
+                            res.force_close()
+                            return res
                     remaining -= len(data)
+                    if progress:
+                        progress.sent = max(
+                            progress.sent, progress.logical(end - remaining)
+                        )
+                        progress.updated = time.monotonic()
             if remaining:
                 raise OSError("Descarga truncada")
-        except web.HTTPServiceUnavailable:
+            if progress and end == size:
+                progress.state = "sent"
+        except asyncio.CancelledError:
+            if progress:
+                progress.state = "cancelled"
             raise
-        except Exception:
+        except web.HTTPServiceUnavailable:
+            if progress:
+                progress.fail("failed")
+            raise
+        except Exception as exc:
+            reason = (
+                "missing"
+                if isinstance(exc, FileNotFoundError)
+                else "corrupt"
+                if isinstance(exc, ValueError)
+                else "storage"
+                if isinstance(exc, OSError) and exc.errno == 28
+                else "offline"
+                if self.remote is None or isinstance(exc, ConnectionError)
+                else "failed"
+            )
+            if progress:
+                progress.fail(reason)
             if res.prepared:
                 if req.transport:
                     req.transport.close()
                 raise
-            raise web.HTTPServiceUnavailable(text=label("unavailable")) from None
+            raise web.HTTPServiceUnavailable(
+                text=label("unavailable"), headers={"X-TGV-Error": reason}
+            ) from None
+        finally:
+            if watch:
+                watch.cancel()
+            if (
+                remaining
+                and self.ahead
+                and self.ahead[0] == key
+                and self.ahead[3] is progress
+            ):
+                task = self.ahead[2]
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         return res
 
     def clean(self):
