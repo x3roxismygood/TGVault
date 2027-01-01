@@ -730,6 +730,11 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
         page = await browser.new_page(locale="es-ES")
         page.set_default_timeout(12000)
         cdp = await page.context.new_cdp_session(page)
+        created = []
+        cdp.on(
+            "WebAuthn.credentialAdded",
+            lambda event: created.append(event["credential"]["credentialId"]),
+        )
         await cdp.send("WebAuthn.enable")
         await cdp.send(
             "WebAuthn.addVirtualAuthenticator",
@@ -758,15 +763,36 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
         await page.locator(".option.on").filter(has_text="Estándar").wait_for()
         await page.locator('[data-mode="maximum"]').click()
         await form.locator("[name=method]").select_option("passkey")
-        await form.locator("[name=register]").check()
+        create_key = form.get_by_role("radio", name="Crear una llave nueva")
+        existing = form.get_by_role("radio", name="Usar una que ya tengo")
+        await playwright.expect(create_key).to_be_checked()
+        await form.get_by_role("button", name="Usar una que ya tengo").hover()
+        await playwright.expect(form.get_by_role("tooltip")).to_contain_text(
+            "No se creará otra"
+        )
+        assert await create_key.is_checked()
         await form.locator("[name=password]").fill(password)
         await form.locator("#activate").click()
         await playwright.expect(page.locator(".option.on")).to_contain_text(
             "Desbloqueado", timeout=10000
         )
+        assert len(created) == 1
+        await page.locator('[data-mode="maximum"]').click()
+        await form.locator("#replace-key").click()
+        await form.locator("[name=method]").select_option("passkey")
+        await playwright.expect(create_key).to_be_checked()
+        await existing.check()
+        await form.locator("[name=password]").fill(password)
+        await form.locator("#activate").click()
+        await playwright.expect(form.locator("output")).to_have_text(
+            "Ya estás usando esta clave."
+        )
+        assert len(created) == 1
+        await form.locator("#cancel").click()
         await page.reload()
         await page.locator(".option.on").filter(has_text="Bloqueado").wait_for()
         await page.locator('[data-mode="maximum"]').click()
+        await playwright.expect(form.locator("#passkey-choice")).to_be_hidden()
         assert not await form.locator("[name=key]").is_visible()
         await form.locator("#open").click()
         await playwright.expect(page.locator(".option.on")).to_contain_text(
@@ -800,6 +826,7 @@ async def test_passkey(site, tmp_path, unused_tcp_port_factory, monkeypatch):
                 await page.wait_for_url("**/home**")
                 await page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
                 await page.goto(url + "/settings?tab=preference")
+                await playwright.expect(form.locator("#passkey-choice")).to_be_hidden()
                 await form.locator("#restore").click()
                 await page.locator(".option.on").filter(has_text="Bloqueado").wait_for()
                 assert meta(db, "key_method") == "passkey"

@@ -352,7 +352,12 @@ tgv-privacy .pick {display:block;width:fit-content;padding:10px 12px;border:1px 
 tgv-privacy bdi {overflow-wrap:anywhere}
 tgv-privacy #security-mode {max-width:620px}
 tgv-privacy #security-mode label {display:block}
-tgv-privacy #back {padding:8px 0;border:0;margin-bottom:12px}
+tgv-privacy #passkey-choice {margin-bottom:16px}
+tgv-privacy #passkey-choice>div {position:relative;display:flex;align-items:center;gap:8px;margin-block:12px}
+tgv-privacy #passkey-choice label {display:flex;flex:1;align-items:center;cursor:pointer}
+tgv-privacy #passkey-choice small {display:block;color:var(--secondary);font-size:13px}
+tgv-privacy #passkey-choice [role=tooltip] {position:absolute;right:0;bottom:100%;z-index:1;box-sizing:border-box;width:min(280px,100%);background:#323842;color:white;border-radius:6px;padding:8px 12px;font-size:13px}
+tgv-privacy #back {margin-bottom:12px}
 tgv-privacy #warning {border-left:3px solid #e39727;padding:12px 12px;background:#eb9a2212}
 tgv-privacy #enrollment img {display:block;max-width:100%;margin:12px auto;image-rendering:pixelated}
 tgv-privacy #enrollment details {margin-bottom:12px}
@@ -398,7 +403,20 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 <option value="legacy" data-label="legacy"></option>
 </select></label>
 <p id="requirements"></p>
-<label hidden id="register"><input type="checkbox" name="register"><span data-label="register"></span></label>
+<div id="passkey-choice" hidden role="radiogroup" aria-labelledby="requirements">
+<div>
+<label><input type="radio" name="passkey" value="create" checked aria-labelledby="create-title" aria-describedby="create-help">
+<span><strong id="create-title" data-label="createKey"></strong><small id="create-help" data-label="createHelp"></small></span></label>
+<button type="button" aria-labelledby="create-title" aria-describedby="create-tip"></button>
+<span id="create-tip" role="tooltip" data-label="createTip" hidden></span>
+</div>
+<div>
+<label><input type="radio" name="passkey" value="reuse" aria-labelledby="reuse-title" aria-describedby="reuse-help">
+<span><strong id="reuse-title" data-label="reuseKey"></strong><small id="reuse-help" data-label="reuseHelp"></small></span></label>
+<button type="button" aria-labelledby="reuse-title" aria-describedby="reuse-tip"></button>
+<span id="reuse-tip" role="tooltip" data-label="reuseTip" hidden></span>
+</div>
+</div>
 <label hidden id="key-label"><span data-label="privateKey"></span><span class="pick" data-label="pick"></span><input type="file" name="key"><bdi></bdi></label>
 <label hidden id="pass-label"><span data-label="password"></span><input type="password" name="pass" autocomplete="new-password"></label>
 <label hidden id="repeat-label"><span data-label="repeat"></span><input type="password" name="repeat" autocomplete="new-password"></label>
@@ -571,7 +589,7 @@ function render() {
   form.querySelector("#pass-label").hidden = !password && !legacy;
   form.querySelector("#pass-label span").textContent = password ? t.password : t.filePassword;
   form.querySelector("#repeat-label").hidden = !activate || !password;
-  form.querySelector("#register").hidden = !activate || method !== "passkey";
+  form.querySelector("#passkey-choice").hidden = !activate || method !== "passkey";
   form.querySelector("#requirements").textContent = {
     password: activate ? t.choose : t.enter,
     ssh: t.sshHelp,
@@ -936,6 +954,15 @@ async function mount(stack) {
     cancel();
   };
   for (const option of fields.scope) option.onchange = render;
+  for (const button of form.querySelectorAll("#passkey-choice button")) {
+    const tip = button.nextElementSibling;
+    button.onpointerenter = button.onfocus = () => {
+      for (const other of form.querySelectorAll("[role=tooltip]")) other.hidden = other !== tip;
+    };
+    button.onpointerleave = button.onblur = () => { tip.hidden = true; };
+    button.onclick = () => { button.focus(); tip.hidden = false; };
+    button.onkeydown = e => { if (e.key === "Escape") tip.hidden = true; };
+  }
   fields.method.onchange = () => { hideSecrets(); render(); };
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -964,7 +991,7 @@ async function mount(stack) {
       } else if (method === "passkey") {
         if (!window.PublicKeyCredential || !navigator.credentials)
           throw Error(t.unsupported);
-        next = await passkey((op === "activate" || op === "stage") && fields.register.checked);
+        next = await passkey((op === "activate" || op === "stage") && fields.passkey.value === "create");
       } else {
         const file = key.files[0];
         if (method === "ssh" && (!file || file.size > 16384 ||
