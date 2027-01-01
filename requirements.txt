@@ -2,5 +2,10 @@ aiohttp==3.14.5
 cryptography==51.0.1
 cryptg==0.6.1
 portalocker==4.5.0
+pypng==0.20220715.0
+pyvips==3.2.0
+pyvips-binary==8.18.8
+pywin32==311; sys_platform == "win32"
 qrcode==8.3.1
+sqlcipher3==0.7.0
 Telethon==1.46.0

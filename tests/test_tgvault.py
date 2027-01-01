@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 from aiohttp import ClientSession
 
-from drive.catalog import BLOCK, open_db, sync
+from drive.catalog import BLOCK, LEGACY_SCHEME, open_db
 from drive.telegram import upload_one
 from drive.tgvault import WEB, running, setup
 
@@ -31,17 +32,14 @@ class MemoryRemote:
 async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
     site = f"http://127.0.0.1:{unused_tcp_port}"
     monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{unused_tcp_port}")
-    email, password = "integration@example.org", secrets.token_hex(16)
+    username, password = "integration", secrets.token_hex(16)
     source = os.environ.get("TEST_INDEX")
-    await setup(tmp_path, email, password, site, Path(source) if source else None)
+    await setup(tmp_path, username, password, site, Path(source) if source else None)
     root = tmp_path / "instance"
     with closing(open_db(root)) as db:
-        sync(db)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
-        assert (
-            db.execute("SELECT count(*) FROM td_map").fetchone()[0]
-            == db.execute("SELECT count(*)-1 FROM FSitems").fetchone()[0]
-        )
+        assert not db.execute("""SELECT 1 FROM entries e LEFT JOIN td_objects o
+            ON e.source=o.key WHERE NOT e.folder AND o.key IS NULL""").fetchone()
         remote = MemoryRemote()
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
             async with client.get(site) as res:
@@ -55,7 +53,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 html = await res.text()
                 assert 'media="print" onload=' not in html
                 assert res.status == 200 and "<title>TGVault</title>" in html
-                assert "TGVault es un proyecto independiente" in html
+                assert "Tus archivos en Telegram" in html
                 assert 'customElements.define("tgvault-sidebar"' in html
                 assert " / ∞" in html
                 resources = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
@@ -65,7 +63,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         p for p in resources if "/index-" in p and p.endswith(".js")
                     )
                     prefix = entry.rsplit("/", 1)[0]
-                    assert prefix != "/assets"
+                    assert prefix not in ("/assets", "/assets/tgvault-v1")
                     editor = next(
                         n
                         for n in original.namelist()
@@ -101,17 +99,25 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                             )
                             content = await resource.read()
                             if path == entry:
-                                assert b'="cloudreve://"' in expected
+                                assert f'="{LEGACY_SCHEME}://"'.encode() in expected
                                 assert b'="tgvault://"' in content
+                                assert b"Powered by" not in content
                                 assert editor[1:].encode() in content
                             if path == editor:
-                                assert b'"cloudreve:"' in expected
+                                assert f'"{LEGACY_SCHEME}:"'.encode() in expected
                                 assert b'"tgvault:"' in content
                             if path in (entry, editor):
                                 assert "immutable" in resource.headers["Cache-Control"]
-                                assert b"cloudreve:" not in content
+                                assert (LEGACY_SCHEME + ":").encode() not in content
+                            elif path == "/version.json":
+                                assert json.loads(content)["name"] == "tgvault"
+                            elif path.startswith("/locales/"):
+                                assert b"TGVault" in content
+                                assert b" - " in content
                             else:
                                 assert content == expected
+                            assert " \xb7 ".encode() not in content
+                            assert " \u2022 ".encode() not in content
             async with client.get(site + "/api/ui/refresh") as res:
                 assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
                 recovery = await res.text()
@@ -122,7 +128,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert manifest["short_name"] == manifest["name"] == "TGVault"
                 assert manifest["theme_color"] == "#171A1F"
-                assert "API de Telegram" in manifest["description"]
+                assert manifest["description"] == "Tus archivos en Telegram"
             async with client.get(site + "/api/v4/file") as res:
                 assert (await res.json())["code"] == 401
 
@@ -134,7 +140,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     assert data["code"] == 0, (path, data["code"], data["msg"])
                     return data.get("data")
 
-            creds = {"email": email, "password": password}
+            creds = {"username": username, "password": password}
             config = await api("GET", "site/config/basic")
             assert config["title"] == "TGVault"
             assert "<tgvault-sidebar " in config["custom_html"]["sidebar_bottom"]
@@ -153,13 +159,13 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
             auth = await api("POST", "session/token", json=creds)
             client.headers["Authorization"] = "Bearer " + auth["token"]["access_token"]
             async with client.post(
-                url + "/api/v4/user", json={**creds, "email": "other@example.org"}
+                url + "/api/v4/user", json={**creds, "username": "other"}
             ) as res:
                 assert (await res.json())["code"] != 0
-            await api("GET", "file", params={"uri": "cloudreve://my/"})
+            await api("GET", "file", params={"uri": "tgvault://my/"})
             for size in (117, BLOCK + 31):
                 usage = (await api("GET", "user/capacity"))["used"]
-                uri = "cloudreve://my/integration-" + str(size) + ".bin"
+                uri = "tgvault://my/integration-" + str(size) + ".bin"
                 body = os.urandom(size)
                 upload = await api(
                     "PUT", "file/upload", json={"uri": uri, "size": size}
@@ -171,11 +177,10 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         "file/upload/" + upload["session_id"] + "/" + str(index),
                         data=body[offset : offset + BLOCK],
                     )
-                sync(db)
                 assert (await api("GET", "user/capacity"))["used"] == usage + size
                 assert (
                     db.execute(
-                        "SELECT Size FROM FSitems WHERE Name=?", (uri.split("/")[-1],)
+                        "SELECT Size FROM entries WHERE name=?", (uri.split("/")[-1],)
                     ).fetchone()[0]
                     == size
                 )
@@ -190,10 +195,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 while await upload_one(gw):
                     pass
                 assert not any(gw.spool.iterdir())
-                sync(db)
                 assert (
                     db.execute(
-                        "SELECT MessageId FROM FSitems WHERE Name=?",
+                        "SELECT message FROM entries JOIN td_parts ON source=key WHERE name=? AND num=1",
                         (uri.split("/")[-1],),
                     ).fetchone()[0]
                     > 0
@@ -206,10 +210,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 await api(
                     "POST", "file/rename", json={"uri": uri, "new_name": new_name}
                 )
-                sync(db)
                 assert (
                     db.execute(
-                        "SELECT Size FROM FSitems WHERE Name=?", (new_name,)
+                        "SELECT Size FROM entries WHERE name=?", (new_name,)
                     ).fetchone()[0]
                     == size
                 )
@@ -217,11 +220,10 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     "DELETE",
                     "file",
                     json={
-                        "uris": ["cloudreve://my/" + new_name],
+                        "uris": ["tgvault://my/" + new_name],
                         "skip_soft_delete": True,
                     },
                 )
-                sync(db)
                 assert not db.execute(
-                    "SELECT 1 FROM FSitems WHERE Name=?", (new_name,)
+                    "SELECT 1 FROM entries WHERE name=?", (new_name,)
                 ).fetchone()

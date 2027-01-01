@@ -1,6 +1,6 @@
 # Historial de cambios
 
-## v0.1.0 · propuesta, sin publicar
+## v0.1.0 - propuesta, sin publicar
 
 ### Correcciones
 

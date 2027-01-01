@@ -1,3 +1,3 @@
-"""TGVault · Proyecto independiente que usa la API de Telegram."""
+"""TGVault."""
 
 __version__ = "0.1.0"

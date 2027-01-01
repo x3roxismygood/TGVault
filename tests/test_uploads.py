@@ -7,13 +7,12 @@ from drive.catalog import configure, create, open_db, set_meta
 from drive.gateway import Gateway
 from drive.privacy import OVERHEAD
 
-URI = "cloudreve://my/P"
+URI = "tgvault://my/P"
 BODY = {"uri": URI + "/x", "size": 1}
 
 
 @pytest.fixture
 def gw(tmp_path):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         configure(db, "http://localhost")
         create(db, "0", "P")

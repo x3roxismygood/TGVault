@@ -1,4 +1,3 @@
-import os
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -6,10 +5,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
-from cryptography.exceptions import InvalidTag
 from telethon import errors
 
-from drive.catalog import SCHEMA, configure, meta, move, node
+from drive.catalog import OLD_TABLES, SCHEMA, configure, import_tree, meta, move, node
+from drive.files import describe
 from drive.gateway import Gateway, byte_range
 from drive.telegram import Telegram, authenticate, bind, upload_one
 
@@ -20,28 +19,42 @@ def db(tmp_path):
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     con.execute("PRAGMA foreign_keys=ON")
-    (tmp_path / "master.key").write_bytes(os.urandom(32))
     yield con
     con.close()
 
 
-def test_import_and_sync(db):
+@pytest.fixture
+def tdrive():
+    src = sqlite3.connect(":memory:")
+    src.row_factory = sqlite3.Row
+    src.executescript(OLD_TABLES)
+    yield src
+    src.close()
+
+
+def test_import_and_sync(db, tdrive):
     for i in [3, 4]:
-        db.execute(
+        tdrive.execute(
             """INSERT INTO FSitems(Id,ParentId,Name,IsFolder,Size,MessageId,Note)
             VALUES(?,'0','file.txt',0,10,?,'preserve')""",
             (str(i), i << 20),
         )
-    db.commit()
+    with db:
+        import_tree(db, tdrive)
     configure(db, "http://localhost")
+    attrs = describe(db, "3")["metadata"]
+    assert attrs["tgv:mode"] == "import"
+    assert not any(key.startswith("tag:") for key in attrs)
     assert (
         db.execute(
-            "SELECT count(DISTINCT display_name) FROM td_map WHERE source IS NOT NULL"
+            "SELECT count(DISTINCT name) FROM entries WHERE source IS NOT NULL"
         ).fetchone()[0]
         == 2
     )
     assert (
-        db.execute("SELECT count(*) FROM FSitems WHERE Name='file.txt'").fetchone()[0]
+        db.execute(
+            "SELECT count(*) FROM entries WHERE original_name='file.txt'"
+        ).fetchone()[0]
         == 2
     )
     assert [
@@ -49,18 +62,19 @@ def test_import_and_sync(db):
     ] == [3, 4]
     move(db, node(db, "3"), "0", "renamed.txt")
     assert (
-        db.execute("SELECT Note FROM FSitems WHERE Name='renamed.txt'").fetchone()[0]
+        db.execute("SELECT note FROM entries WHERE name='renamed.txt'").fetchone()[0]
         == "preserve"
     )
 
 
-def test_invalid_tree_rolls_back(db):
-    db.execute("INSERT INTO FSitems(Id,ParentId,IsFolder) VALUES('cycle','cycle',1)")
-    db.commit()
-    with pytest.raises(ValueError):
-        configure(db, "http://localhost")
+def test_invalid_tree_rolls_back(db, tdrive):
+    tdrive.execute(
+        "INSERT INTO FSitems(Id,ParentId,IsFolder) VALUES('cycle','cycle',1)"
+    )
+    with pytest.raises(ValueError), db:
+        import_tree(db, tdrive)
     assert not meta(db, "initialized")
-    assert db.execute("SELECT count(*) FROM td_map").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM entries").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize(
@@ -113,8 +127,9 @@ async def test_multipart_restart_and_corruption(db, tmp_path):
         assert await upload_one(gw)
     assert not any(gw.spool.iterdir())
     assert b"".join([x async for x in gw.chunks(key, 0, 10)]) == b"helloworld"
+    assert sorted(stored.values()) == [b"hello", b"world"]
     stored[1] = stored[2]
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ValueError, match="Bloque dañado"):
         await anext(gw.chunks(key, 0, 5))
     gw.retire(key)
     assert db.execute("SELECT count(*) FROM td_retired").fetchone()[0] == 2

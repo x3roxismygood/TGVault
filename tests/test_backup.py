@@ -1,5 +1,6 @@
 import asyncio
 import secrets
+import sqlite3
 import time
 from contextlib import closing
 from datetime import UTC, datetime
@@ -14,18 +15,85 @@ from telethon import errors
 from drive import __main__ as cli
 from drive import backup, telegram
 from drive.backup import restore_index, snapshot
-from drive.catalog import DB_NAME, create, meta, move, open_db, set_meta
+from drive.catalog import (
+    DB_NAME,
+    OLD_DB,
+    OLD_TABLES,
+    create,
+    meta,
+    move,
+    open_db,
+    set_meta,
+)
 from drive.files import resolve
 from drive.gateway import Gateway
 from drive.telegram import Telegram, bind, sync_index, upload_one
 from drive.tgvault import setup
 
 
+@pytest.mark.asyncio
+async def test_failed_encryption_preserves_catalog(tmp_path, monkeypatch):
+    await setup(tmp_path, "prueba", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    path = root / DB_NAME
+
+    def busy(source, target):
+        assert target == path
+        raise PermissionError
+
+    with closing(open_db(root)) as db:
+        gw = Gateway(root, db, None)
+        original = path.read_bytes()
+        with monkeypatch.context() as patch:
+            patch.setattr(type(path), "replace", busy)
+            with pytest.raises(PermissionError):
+                db.encrypt()
+        assert path.read_bytes() == original
+        assert meta(db, "mode") == "standard"
+        gw.clean()
+        db.encrypt()
+        assert meta(db, "username") == "prueba"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["enhanced", "maximum"])
+async def test_local_encryption_after_upgrade(tmp_path, mode):
+    await setup(tmp_path, "prueba", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    path = root / DB_NAME
+    with closing(open_db(root)) as db, db:
+        set_meta(db, "mode", mode)
+        create(db, "0", "Carpeta confidencial")
+        db.execute("INSERT INTO td_uploads VALUES('part','key',unixepoch())")
+    assert path.read_bytes().startswith(backup.SQLITE)
+    with closing(open_db(root)) as db:
+        assert resolve(db, "tgvault://my/Carpeta%20confidencial")
+        assert db.execute("SELECT key FROM td_uploads").fetchone()[0] == "key"
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        with db:
+            create(db, "0", "Otra carpeta")
+    encrypted = path.read_bytes()
+    assert not encrypted.startswith(backup.SQLITE)
+    assert b"Carpeta confidencial" not in encrypted and b"Otra carpeta" not in encrypted
+    with closing(sqlite3.connect(path)) as plain, pytest.raises(sqlite3.DatabaseError):
+        plain.execute("SELECT name FROM entries").fetchall()
+    cli.status(root)
+    with closing(open_db(root)) as db:
+        assert resolve(db, "tgvault://my/Otra%20carpeta")
+    (root / "local.key").write_bytes(b"invalid")
+    with pytest.raises(ValueError, match="clave local"):
+        open_db(root)
+    (root / "local.key").unlink()
+    with pytest.raises(ValueError, match="clave local"):
+        open_db(root)
+    assert path.read_bytes() == encrypted and not (root / "local.key").exists()
+
+
 @pytest_asyncio.fixture
 async def login(tmp_path, monkeypatch):
     source = tmp_path / "old"
     source.mkdir()
-    await setup(source, "old@example.org", secrets.token_hex(18), "http://localhost")
+    await setup(source, "old", secrets.token_hex(18), "http://localhost")
     old = source / "instance"
     marker = secrets.token_hex(16)
     with closing(open_db(old)) as db:
@@ -33,8 +101,14 @@ async def login(tmp_path, monkeypatch):
         with db:
             set_meta(db, "index_id", marker)
             create(db, "0", "Recuperada")
-        _, payload = snapshot(old, Gateway(old, db, None).cipher, None)
-    await setup(tmp_path, "new@example.org", secrets.token_hex(18), "http://localhost")
+        _, plain = snapshot(old, None)
+        key = secrets.token_bytes(32)
+        (old / "master.key").write_bytes(key)
+        nonce = secrets.token_bytes(12)
+        payload = (
+            backup.HEADER + nonce + AESGCM(key).encrypt(nonce, plain, backup.HEADER)
+        )
+    await setup(tmp_path, "new", secrets.token_hex(18), "http://localhost")
     root = tmp_path / "instance"
     (root / "telegram.json").write_text("{}")
     client = AsyncMock()
@@ -44,7 +118,7 @@ async def login(tmp_path, monkeypatch):
             chat_id=42,
             id=123,
             file=SimpleNamespace(name=DB_NAME + ".tgv"),
-            raw_text="TGVault · " + marker,
+            raw_text="TGVault \xb7 " + marker,
             document=SimpleNamespace(size=len(payload)),
             date=datetime.now(UTC),
             edit_date=None,
@@ -77,17 +151,10 @@ async def test_restore_on_first_login(login, monkeypatch, start):
                 pass
             gw = Gateway(root, db, None)
         assert resolve(db, "tgvault://my/Recuperada")
-        assert meta(db, "password") == before and meta(db, "email") == "new@example.org"
+        assert meta(db, "password") == before and meta(db, "username") == "new"
         assert meta(db, "index_message") == "123"
-        assert (root / "master.key").read_bytes() == key.read_bytes()
-        assert not snapshot(root, gw.cipher, meta(db, "index_digest"))
-        nonce = secrets.token_bytes(12)
-        assert (
-            gw.cipher.decrypt(
-                nonce, AESGCM(key.read_bytes()).encrypt(nonce, b"ok", None), None
-            )
-            == b"ok"
-        )
+        assert not (root / "master.key").exists()
+        assert not snapshot(root, meta(db, "index_digest"))
         async with telegram.connect(root, db, "login") as remote:
             gw.remote = remote
             await sync_index(gw)
@@ -114,7 +181,7 @@ async def test_restore_encrypted_key(login, tmp_path, monkeypatch):
     with closing(open_db(root)) as db:
         async with telegram.connect(root, db, "login"):
             assert resolve(db, "tgvault://my/Recuperada")
-            assert (root / "master.key").read_bytes() == raw
+            assert not (root / "master.key").exists()
     assert ask.await_count == 2
     assert all(call.kwargs["secret"] for call in ask.await_args_list)
     assert exported.read_bytes() == encrypted
@@ -122,34 +189,32 @@ async def test_restore_encrypted_key(login, tmp_path, monkeypatch):
     archive.write_bytes(client.download_media.return_value)
     home = tmp_path / "manual"
     home.mkdir()
-    args = home, "new@example.org", secrets.token_hex(16), "http://localhost"
+    args = home, "new", secrets.token_hex(16), "http://localhost"
     ask.side_effect = ["incorrecta", ""]
     with pytest.raises(ValueError, match="cancelada"):
         await setup(*args, restore=archive, master_key=exported)
     assert not (home / "instance").exists()
     ask.side_effect = [phrase]
     await setup(*args, restore=archive, master_key=exported)
-    assert (home / "instance/master.key").read_bytes() == raw
+    assert not (home / "instance/master.key").exists()
 
 
 @pytest.mark.asyncio
 async def test_cancel_restore(login):
     root, client, _ = login
-    initial = (root / "master.key").read_bytes()
     telegram.prompt.return_value = ""
     with closing(open_db(root)) as db:
         with pytest.raises(telegram.TelegramInputError, match="cancelada"):
             async with telegram.connect(root, db, "login"):
                 pytest.fail("No debe iniciar la sincronización")
         assert not meta(db, "owner") and not meta(db, "index_id")
-        assert (root / "master.key").read_bytes() == initial
+        assert not (root / "master.key").exists()
         client.send_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_local_changes_during_restore(login):
     root, client, _ = login
-    initial = (root / "master.key").read_bytes()
     with closing(open_db(root)) as db:
 
         async def download(*args, **kwargs):
@@ -162,7 +227,7 @@ async def test_local_changes_during_restore(login):
             async with telegram.connect(root, db, "login"):
                 pytest.fail("No debe sustituir los cambios locales")
         assert resolve(db, "tgvault://my/Local")
-        assert (root / "master.key").read_bytes() == initial
+        assert not (root / "master.key").exists()
 
 
 @pytest.mark.asyncio
@@ -186,7 +251,6 @@ async def test_multiple_saved_indexes(login):
 )
 async def test_login_without_restore(login, scenario):
     root, client, _ = login
-    initial = (root / "master.key").read_bytes()
     msg = client.get_messages.return_value[0]
     with closing(open_db(root)) as db:
         if scenario == "local":
@@ -199,7 +263,7 @@ async def test_login_without_restore(login, scenario):
         if scenario == "wrong_account":
             client.get_me.return_value.id = msg.chat_id = 43
         if scenario == "wrong_marker":
-            msg.raw_text = "TGVault · " + secrets.token_hex(16)
+            msg.raw_text = "TGVault - " + secrets.token_hex(16)
         if scenario.startswith("wrong"):
             with pytest.raises(telegram.TelegramInputError, match="no corresponde"):
                 async with telegram.connect(root, db, "login"):
@@ -213,12 +277,12 @@ async def test_login_without_restore(login, scenario):
             client.get_messages.assert_not_awaited()
             assert resolve(db, "tgvault://my/Local")
         assert not meta(db, "index_id")
-        assert (root / "master.key").read_bytes() == initial
+        assert not (root / "master.key").exists()
 
 
 @pytest.mark.asyncio
 async def test_saved_index(tmp_path):
-    await setup(tmp_path, "one@example.org", secrets.token_hex(18), "http://localhost")
+    await setup(tmp_path, "one", secrets.token_hex(18), "http://localhost")
     root = tmp_path / "instance"
     client = AsyncMock()
     client.get_messages.return_value = []
@@ -233,9 +297,9 @@ async def test_saved_index(tmp_path):
         copies.append(file.getvalue())
         return msg
 
-    async def edit(peer, message, *, file, **kwargs):
+    async def edit(peer, message, *, text, file, **kwargs):
         assert message == msg.id
-        return await send(peer, file, caption=msg.raw_text)
+        return await send(peer, file, caption=text)
 
     client.send_file.side_effect = send
     client.edit_message.side_effect = edit
@@ -245,20 +309,20 @@ async def test_saved_index(tmp_path):
         with db:
             db.execute("INSERT INTO td_sessions VALUES('access','refresh',0,0)")
             set_meta(db, "pins", '[{"uri":"tgvault://my/Prueba"}]')
-            set_meta(db, "recipient", "a" * 64)
             folder = create(db, "0", "Prueba")
         await sync_index(gw)
         assert len(copies) == 1
-        assert b"SQLite format" not in copies[0]
+        assert msg.raw_text == "TGVault - " + meta(db, "index_id")
+        msg.raw_text = "TGVault \xb7 " + meta(db, "index_id")
+        assert copies[0].startswith(backup.SQLITE)
         archive = tmp_path / "index.tgv"
         archive.write_bytes(copies[0])
-        key = root / "master.key"
         preview = tmp_path / "preview"
         preview.mkdir()
-        await restore_index(preview, archive, key)
+        await restore_index(preview, archive)
         with closing(open_db(preview)) as saved:
             assert not saved.execute("SELECT 1 FROM td_sessions").fetchone()
-            for name in ("password", "salt", "email"):
+            for name in ("password", "salt", "username"):
                 assert not meta(saved, name)
             for name in ("recipient", "pins"):
                 assert meta(saved, name) == meta(db, name)
@@ -285,6 +349,7 @@ async def test_saved_index(tmp_path):
         client.send_file.assert_awaited_once()
         client.edit_message.assert_awaited_once()
         assert len(copies) == 2
+        assert msg.raw_text == "TGVault - " + meta(db, "index_id")
         caption = msg.raw_text
         msg.raw_text = "Otro documento"
         with db:
@@ -297,20 +362,20 @@ async def test_saved_index(tmp_path):
     archive.write_bytes(copies[-1])
     home = tmp_path / "restored"
     home.mkdir()
-    args = home, "new@example.org", secrets.token_hex(18), "http://localhost"
+    args = home, "new", secrets.token_hex(18), "http://localhost"
     wrong = tmp_path / "wrong.key"
     wrong.write_bytes(secrets.token_bytes(32))
     with pytest.raises(ValueError, match="clave"):
         await setup(*args, restore=archive, master_key=wrong)
     assert not (home / "instance").exists()
-    await setup(*args, restore=archive, master_key=key)
+    await setup(*args, restore=archive)
     with closing(open_db(home / "instance")) as db:
         assert meta(db, "owner") == "42"
-        assert meta(db, "email") == "new@example.org"
+        assert meta(db, "username") == "new"
         assert not db.execute("SELECT 1 FROM td_sessions").fetchone()
         assert resolve(db, "tgvault://my/Nueva/archivo.txt")
         assert db.execute("SELECT message FROM td_parts").fetchone()[0] == 61
-        assert (home / "instance/master.key").read_bytes() == key.read_bytes()
+        assert not (home / "instance/master.key").exists()
         gw = Gateway(home / "instance", db, Telegram(client, 42, db))
         client.get_messages.return_value = [msg]
         client.download_media.return_value = b"otra copia"
@@ -322,12 +387,12 @@ async def test_saved_index(tmp_path):
         assert meta(db, "index_message") == str(msg.id)
         client.send_file.assert_awaited_once()
     with pytest.raises(ValueError, match="Ya existe"):
-        await setup(*args, restore=archive, master_key=key)
+        await setup(*args, restore=archive)
 
 
 @pytest.mark.asyncio
 async def test_index_retry_after_flood_wait(tmp_path):
-    await setup(tmp_path, "one@example.org", secrets.token_hex(18), "http://localhost")
+    await setup(tmp_path, "one", secrets.token_hex(18), "http://localhost")
     root = tmp_path / "instance"
     client = AsyncMock()
     client.get_messages.return_value = []
@@ -368,3 +433,76 @@ async def test_restore_in_browser_pending(login):
             await sync_index(gw)
             client.send_file.assert_not_awaited()
             client.edit_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_standard_without_server_key(tmp_path):
+    await setup(tmp_path, "prueba", secrets.token_hex(18), "http://localhost")
+    root = tmp_path / "instance"
+    assert not list(root.glob("*.key"))
+    with closing(open_db(root)) as db:
+        bind(db, 42)
+        with db:
+            set_meta(db, "index_id", secrets.token_hex(16))
+            create(db, "0", "Prueba")
+            set_meta(db, "totp", "dato-privado")
+        _, payload = snapshot(root, None)
+    assert payload.startswith(b"SQLite format 3")
+    assert b"dato-privado" not in payload
+    archive = tmp_path / "copy.tgv"
+    archive.write_bytes(payload)
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    await setup(
+        restored, "nuevo", secrets.token_hex(18), "http://localhost", restore=archive
+    )
+    with closing(open_db(restored / "instance")) as db:
+        assert resolve(db, "tgvault://my/Prueba")
+        assert meta(db, "username") == "nuevo"
+        assert not meta(db, "totp")
+        assert not list((restored / "instance").glob("*.key"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous", [False, True])
+async def test_restore_standard_from_telegram(login, previous):
+    root, client, key = login
+    archive = client.download_media.return_value
+    plain = backup.decrypt_index(archive, key.read_bytes())
+    msg = client.get_messages.return_value[0]
+    if previous:
+        msg.file.name = OLD_DB + ".tgv"
+        with closing(sqlite3.connect(":memory:")) as saved:
+            saved.deserialize(plain)
+            saved.executescript(
+                OLD_TABLES
+                + """
+                INSERT INTO FSitems(Id,ParentId,Name,IsFolder,Size)
+                    SELECT id,parent,name,folder,size FROM entries;
+                INSERT INTO td_map(item,source,display_name) SELECT id,source,name FROM entries;
+                DROP TABLE entries;
+                PRAGMA user_version=0;
+            """
+            )
+            plain = saved.serialize()
+    client.download_media.return_value = plain
+    msg.document.size = len(plain)
+    telegram.prompt.return_value = "RESTAURAR"
+    with closing(open_db(root)) as db:
+        async with telegram.connect(root, db, "login") as remote:
+            assert meta(db, "mode") == "standard"
+            assert resolve(db, "tgvault://my/Recuperada")
+            assert not (root / "master.key").exists()
+            if previous:
+                client.get_messages.return_value = msg
+
+                async def edit(peer, message, *, file, **kwargs):
+                    assert message == msg.id and file.name == "tgvault.db.tgv"
+                    msg.document.size = len(file.getvalue())
+                    return msg
+
+                client.edit_message.side_effect = edit
+                await sync_index(Gateway(root, db, remote))
+                client.edit_message.assert_awaited_once()
+                client.send_file.assert_not_awaited()
+    telegram.prompt.assert_awaited_once()

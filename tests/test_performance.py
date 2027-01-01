@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 import zipfile
 from contextlib import closing
@@ -6,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from drive.catalog import configure, open_db, set_meta
+from drive.catalog import OLD_TABLES, configure, import_tree, open_db, set_meta
 from drive.files import listing
 from drive.gateway import Gateway
 from drive.telegram import upload_one
@@ -15,15 +16,17 @@ from drive.tgvault import UI, WEB
 
 @pytest.mark.parametrize("operation", ["import", "list", "search", "nested"])
 def test_query_count_is_bounded(tmp_path, operation):
-    with closing(open_db(tmp_path)) as db:
-        db.executemany(
+    with closing(open_db(tmp_path)) as db, closing(sqlite3.connect(":memory:")) as src:
+        src.row_factory = sqlite3.Row
+        src.executescript(OLD_TABLES)
+        src.executemany(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES(?,'0','demo',1)",
             [(str(i),) for i in range(10, 40)],
         )
-        db.execute(
+        src.execute(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES('50','10','demo',1)"
         )
-        db.executemany(
+        src.executemany(
             "INSERT INTO FSitems(Id,ParentId,Name,IsFolder) VALUES(?,'10',?,1)",
             [(str(i), f"n{i}") for i in range(60, 80)],
         )
@@ -31,21 +34,21 @@ def test_query_count_is_bounded(tmp_path, operation):
         db.set_trace_callback(
             lambda q: queries.append(q) if q.startswith("SELECT") else None
         )
+        import_tree(db, src)
         configure(db, "http://localhost")
         if operation != "import":
             queries.clear()
             query = {"search": "?name=demo", "nested": "demo?name=n"}.get(operation, "")
-            rows = listing(db, {"uri": "cloudreve://my/" + query})["files"]
+            rows = listing(db, {"uri": "tgvault://my/" + query})["files"]
             paths = {r["path"] for r in rows}
             assert len(paths) == len(rows)
-            assert ("cloudreve://my/demo/demo" in paths) == (operation == "search")
+            assert ("tgvault://my/demo/demo" in paths) == (operation == "search")
         assert len(queries) < 10
 
 
 @pytest.mark.asyncio
 async def test_ranges_reuse_only_one_verified_remote_part(tmp_path):
     with closing(open_db(tmp_path)) as db:
-        (tmp_path / "master.key").write_bytes(bytes(32))
         remote = AsyncMock()
         gw = Gateway(tmp_path, db, remote)
         for i in range(2):
@@ -75,8 +78,9 @@ async def test_zip_read_off_loop(tmp_path, monkeypatch):
             return read(name)
 
         monkeypatch.setattr(z, "read", checked)
-        req = SimpleNamespace(match_info={"name": "version.json"})
-        assert (await ui.static(req)).body == read("version.json")
+        name = next(n for n in z.namelist() if n.endswith(".css"))
+        req = SimpleNamespace(match_info={"name": name})
+        assert (await ui.static(req)).body == read(name)
 
 
 def test_trash_batches_original_folders(tmp_path):
@@ -90,17 +94,17 @@ def test_trash_batches_original_folders(tmp_path):
         for i in range(30):
             parent = create(db, "0", f"D{i}")["Id"]
             create(db, parent, f"x{i}")
-            removed.append(f"cloudreve://my/D{i}/x{i}")
+            removed.append(f"tgvault://my/D{i}/x{i}")
         change(gw, "DELETE file", {"uris": removed})
-        change(gw, "DELETE file", {"uris": ["cloudreve://my/D1"]})
+        change(gw, "DELETE file", {"uris": ["tgvault://my/D1"]})
         change(
-            gw, "DELETE file", {"uris": ["cloudreve://my/D2"], "skip_soft_delete": True}
+            gw, "DELETE file", {"uris": ["tgvault://my/D2"], "skip_soft_delete": True}
         )
         queries = []
         db.set_trace_callback(queries.append)
-        rows = listing(db, {"uri": "cloudreve://trash/"})["files"]
+        rows = listing(db, {"uri": "tgvault://trash/"})["files"]
         restore = {r["name"]: r["metadata"]["sys:restore_uri"] for r in rows}
         assert restore["x0"] == removed[0]
-        assert restore["x1"] == "cloudreve://my/x1"
-        assert restore["x2"] == "cloudreve://my/x2"
+        assert restore["x1"] == "tgvault://my/x1"
+        assert restore["x2"] == "tgvault://my/x2"
         assert len(queries) < 10

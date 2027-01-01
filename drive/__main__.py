@@ -3,7 +3,6 @@ import asyncio
 import getpass
 import os
 import signal
-import sqlite3
 import sys
 import time
 from contextlib import closing, suppress
@@ -13,7 +12,10 @@ import portalocker
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from telethon import errors
 
-from .catalog import DB_NAME, meta, open_db, set_meta, sync
+from .browser import FRONTEND
+from .catalog import DB_NAME, OLD_DB, meta, open_db, set_meta
+from .database import DB_ERRORS
+from .database import connect as connect_db
 from .telegram import (
     AUTH_ERRORS,
     WAITS,
@@ -25,22 +27,26 @@ from .telegram import (
 from .tgvault import credentials, listen_address, running, setup
 
 
+def database_path(root):
+    return root / DB_NAME if (root / DB_NAME).exists() else root / OLD_DB
+
+
 def status(root):
-    path = root / DB_NAME
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+    path = database_path(root)
+    with closing(connect_db(path, readonly=True)) as db:
         print("Cuenta vinculada" if meta(db, "owner") else "Cuenta sin vincular")
         saved = meta(db, "index_time")
         if meta(db, "index_sync", "1") != "1":
-            print("Sincronización del índice desactivada")
+            print("Sincronización de la base de datos desactivada")
         elif meta(db, "index_error"):
-            print("Índice pendiente · " + meta(db, "index_error"))
+            print("Copia pendiente: " + meta(db, "index_error"))
         elif saved:
             print(
-                "Última copia del índice · "
+                "Última copia de la base de datos: "
                 + time.strftime("%Y-%m-%d %H:%M", time.localtime(int(saved)))
             )
         else:
-            print("Primera copia del índice pendiente")
+            print("Primera copia de la base de datos pendiente")
         for (
             category,
             count,
@@ -48,14 +54,14 @@ def status(root):
         ) in db.execute("""SELECT CASE WHEN legacy THEN 'T-Drive'
             WHEN local IS NULL THEN 'Confirmados' ELSE 'En cola' END,count(*),sum(size)
             FROM td_parts GROUP BY 1"""):
-            print(f"{category} · {count} bloques · {size:,} bytes")
+            print(f"{category}: {count} bloques ({size:,} bytes)")
         for error, count in db.execute(
             "SELECT error,count(*) FROM td_parts WHERE error IS NOT NULL GROUP BY error"
         ):
-            print(f"Pendientes por {error} · {count}")
+            print(f"Pendientes por {error}: {count}")
         wait = int(meta(db, "wait_until", 0)) - int(time.time())
         if wait > 0:
-            print(f"Espera de Telegram · {wait} s")
+            print(f"Espera de Telegram: {wait} s")
 
 
 async def reconnect(root, gw, start):
@@ -120,11 +126,6 @@ async def serve(root, db, start):
                 if time.monotonic() >= cleanup:
                     gw.clean()
                     cleanup = time.monotonic() + 300
-                try:
-                    sync(db)
-                except sqlite3.OperationalError as exc:
-                    if "locked" not in str(exc):
-                        raise
                 await asyncio.sleep(3)
         finally:
             task.cancel()
@@ -153,34 +154,34 @@ async def existing_server(root):
                 address + "/version.json", allow_redirects=False
             ) as response:
                 frontend = await response.json() if response.status == 200 else {}
-        path = (root / DB_NAME).resolve().as_uri() + "?mode=ro"
-        with closing(sqlite3.connect(path, uri=True, timeout=1)) as db:
+        with closing(connect_db(database_path(root), readonly=True, timeout=1)) as db:
             instance = meta(db, "instance")
             if instance and data["instance_id"] == instance:
-                current = data["title"] == "TGVault" and frontend == {
-                    "name": "cloudreve-frontend",
-                    "version": "4.20.0",
-                }
+                current = data["title"] == "TGVault" and frontend == FRONTEND
                 return meta(db, "site") or address, current
-    except (ClientError, TimeoutError, ValueError, KeyError, TypeError, sqlite3.Error):
+    except (
+        ClientError,
+        TimeoutError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        *DB_ERRORS,
+    ):
         return None
     return None
 
 
 async def main():
-    parser = argparse.ArgumentParser(
-        description="TGVault · Proyecto independiente que usa la API de Telegram"
-    )
+    parser = argparse.ArgumentParser(description="TGVault")
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
     source = init.add_mutually_exclusive_group()
     source.add_argument("--import-db", type=Path)
     source.add_argument(
-        "--restore-index", type=Path, help="Copia cifrada de Mensajes guardados"
+        "--restore-index", type=Path, help="Copia de Mensajes guardados"
     )
-    init.add_argument(
-        "--master-key", type=Path, help="master.key de la instalación original"
-    )
+    init.add_argument("--master-key", type=Path, help="Clave de una copia antigua")
     init.add_argument("--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212"))
     sub.add_parser("web-setup").add_argument(
         "--site", default=os.getenv("TD_SITE", "http://127.0.0.1:5212")
@@ -203,7 +204,7 @@ async def main():
     home = Path(os.getenv("TD_HOME", "state")).resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = home / "instance"
-    if args.action != "init" and not (root / DB_NAME).is_file():
+    if args.action != "init" and not database_path(root).is_file():
         raise ValueError("Ejecuta init antes de continuar")
     if args.action == "status":
         status(root)
@@ -233,28 +234,47 @@ async def main():
             input("Pulsa Intro para cerrar esta ventana. El servidor seguirá activo.")
         return
     try:
+        if args.action == "init":
+            if root.exists():
+                raise ValueError("Ya existe una instancia. Se ha conservado")
+            if not args.restore_index and not args.import_db:
+                args.import_db = next(
+                    (
+                        path
+                        for path in (home / OLD_DB, Path.cwd() / OLD_DB)
+                        if path.is_file()
+                    ),
+                    None,
+                )
+            if args.import_db:
+                print(f"Se ha detectado una base de T-Drive en {args.import_db}.")
+                print(
+                    f"Al crear la cuenta se convertirá a {DB_NAME}. El original se conservará."
+                )
+        elif not (root / DB_NAME).exists():
+            print(f"Actualizando la base de datos a {DB_NAME}. Se conservará {OLD_DB}.")
         if args.action in ("init", "web-setup"):
-            email = input("Correo del administrador de TGVault > ").strip()
+            username = input("Nombre de usuario de TGVault > ").strip()
             password = getpass.getpass("Nueva contraseña web (mínimo 12 caracteres) > ")
             if password != getpass.getpass("Repite la contraseña > "):
                 raise ValueError("Las contraseñas no coinciden")
             if args.action == "web-setup":
                 with closing(open_db(root)) as db:
-                    credentials(db, email, password, args.site)
+                    credentials(db, username, password, args.site)
                 print(
                     "Acceso web actualizado. Se han cerrado las sesiones web anteriores"
                 )
                 return
             await setup(
                 home,
-                email,
+                username,
                 password,
                 args.site,
                 args.import_db,
                 restore=args.restore_index,
                 master_key=args.master_key,
             )
-            print("Índice preparado. Ejecuta login para vincular Telegram")
+            print("Base de datos preparada. Ejecuta login para vincular Telegram")
             return
         with closing(open_db(root)) as db:
             if not meta(db, "initialized"):
@@ -271,15 +291,17 @@ async def main():
                         "DELETE FROM td_uploads WHERE id LIKE 'v1.%' OR id LIKE 'v2.%'"
                     )
                     set_meta(db, "recipient", "")
-                    set_meta(db, "mode", "inherited")
+                    set_meta(db, "mode", "standard")
                     set_meta(db, "index_sync", 0)
-                    set_meta(db, "reset_pending", 1)
+                    db.execute(
+                        "DELETE FROM td_meta WHERE name IN ('reset_pending','export_locked')"
+                    )
                     db.execute("DELETE FROM td_sessions")
                     db.execute(
-                        "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest')"
+                        "DELETE FROM td_meta WHERE name IN ('public','preparing','index_digest','key_method')"
                     )
                 print(
-                    "Subidas privadas incompletas canceladas. Cifrado heredado activo. Configura la recuperación en Preferencias para volver a sincronizar."
+                    "Subidas privadas incompletas canceladas. Modo Estándar activo. La sincronización queda pausada hasta que la actives en Preferencias."
                 )
                 return
             if args.action in ("serve", "start"):
@@ -311,5 +333,5 @@ if __name__ == "__main__":
         raise SystemExit("Espera a que termine la pausa de Telegram")
     except errors.RPCError as exc:
         raise SystemExit(f"Telegram rechazó la operación ({type(exc).__name__})")
-    except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+    except (RuntimeError, ValueError, OSError, *DB_ERRORS) as exc:
         raise SystemExit(str(exc))

@@ -1,9 +1,7 @@
 import asyncio
 import io
 import json
-import re
 import secrets
-import sqlite3
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -12,11 +10,21 @@ from pathlib import Path
 import qrcode
 from telethon import TelegramClient, errors, types
 
-from .backup import decrypt_index, empty_index, install_index, read_master_key, snapshot
-from .catalog import DB_NAME, meta, set_meta, sync
+from .backup import (
+    SQLITE,
+    decrypt_index,
+    empty_index,
+    index_marker,
+    install_index,
+    read_master_key,
+    snapshot,
+)
+from .catalog import DB_NAME, OLD_DB, meta, set_meta
 from .console import prompt
+from .database import DB_ERRORS
 from .gateway import sha
 
+BACKUP_NAMES = (DB_NAME + ".tgv", OLD_DB + ".tgv")
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
 
@@ -110,15 +118,15 @@ async def recover_index(root, db, client, owner):
         for msg in messages
         if msg.chat_id == owner
         and msg.document
-        and msg.file.name == DB_NAME + ".tgv"
-        and re.fullmatch(r"TGVault · [0-9a-f]{32}", msg.raw_text or "")
+        and msg.file.name in BACKUP_NAMES
+        and index_marker(msg.raw_text)
     ]
     if not copies:
         return
-    print("Índices de TGVault en Mensajes guardados")
+    print("Bases de datos de TGVault en Mensajes guardados")
     for i, msg in enumerate(copies, 1):
         date = (msg.edit_date or msg.date).astimezone()
-        print(f"{i}. {date:%d/%m/%Y %H:%M} · mensaje {msg.id}")
+        print(f"{i}. {date:%d/%m/%Y %H:%M} - mensaje {msg.id}")
     choice = 1
     if len(copies) > 1:
         answer = (
@@ -130,14 +138,14 @@ async def recover_index(root, db, client, owner):
             raise TelegramInputError("Restauración cancelada")
         choice = int(answer)
     msg = copies[choice - 1]
+    if msg.file.name == OLD_DB + ".tgv":
+        print(f"Si restauras esta copia, se convertirá a {DB_NAME}.")
     payload = None
-    print(
-        "Detén la instalación anterior antes de restaurar. La clave se lee en este equipo."
-    )
+    print("Detén la instalación anterior antes de restaurar la base de datos.")
     while True:
         answer = (
             await prompt(
-                "Ruta de master.key, WEB para recuperar en Preferencias, NUEVA para empezar de cero o Intro para cancelar > "
+                "RESTAURAR para recuperar la copia, NUEVA para empezar de cero o Intro para cancelar > "
             )
         ).strip()
         if answer == "NUEVA":
@@ -145,7 +153,7 @@ async def recover_index(root, db, client, owner):
         if not answer:
             raise TelegramInputError("Restauración cancelada")
         try:
-            if answer == "WEB":
+            if answer in ("RESTAURAR", "WEB"):
                 payload = await client.download_media(msg, file=bytes)
                 if (
                     not payload
@@ -153,6 +161,9 @@ async def recover_index(root, db, client, owner):
                     or not empty_index(db)
                 ):
                     raise TelegramInputError("No se pudo preparar la restauración")
+                if payload.startswith(SQLITE):
+                    key, plain = None, payload
+                    break
                 (root / "restore.tgv").write_bytes(payload)
                 with db:
                     set_meta(
@@ -167,19 +178,21 @@ async def recover_index(root, db, client, owner):
                             ]
                         ),
                     )
-                print("Abre Ajustes → Preferencias para recuperar el índice.")
+                print("Abre Ajustes → Preferencias para recuperar la base de datos.")
                 return
             path = Path(answer.strip("\"'")).expanduser()
             key = await read_master_key(path)
         except OSError:
-            print("No se pudo leer master.key. Comprueba la ruta y el archivo.")
+            print(
+                "No se pudo leer la clave de recuperación. Comprueba la ruta y el archivo."
+            )
             continue
         except ValueError as exc:
             raise TelegramInputError(str(exc)) from None
         if payload is None:
             payload = await client.download_media(msg, file=bytes)
             if not payload or len(payload) != msg.document.size:
-                raise TelegramInputError("Descarga del índice incompleta")
+                raise TelegramInputError("Descarga de la base de datos incompleta")
         try:
             plain = decrypt_index(payload, key)
             break
@@ -189,11 +202,11 @@ async def recover_index(root, db, client, owner):
         install_index(root, db, plain, key, msg, sha(payload))
     except ValueError as exc:
         raise TelegramInputError(str(exc)) from None
-    except (sqlite3.Error, OSError):
+    except (*DB_ERRORS, OSError):
         raise TelegramInputError(
-            "No se pudo instalar el índice. Revisa el disco y los permisos"
+            "No se pudo instalar la base de datos. Revisa el disco y los permisos"
         ) from None
-    print("Índice restaurado. Recarga la página si ya está abierta.", flush=True)
+    print("Base de datos restaurada. Recarga la página si ya está abierta.", flush=True)
 
 
 @asynccontextmanager
@@ -255,7 +268,7 @@ async def connect(root, db, action, qr=False):
                 raise LoginRequired("Vincula la cuenta mediante login")
             if db.execute("SELECT 1 FROM td_parts WHERE legacy=1 LIMIT 1").fetchone():
                 print(
-                    "Se ha importado un índice de T-Drive. Debes usar la cuenta original."
+                    "Se ha importado una base de datos de T-Drive. Debes usar la cuenta original."
                 )
                 suffix = (me.phone or "")[-4:]
                 if (
@@ -323,16 +336,18 @@ class Telegram:
     async def save_index(self, payload):
         async with self.transfer():
             marker = meta(self.db, "index_id")
-            caption = "TGVault · " + marker
+            caption = "TGVault - " + marker
             message = meta(self.db, "index_message")
             name = DB_NAME + ".tgv"
             if message:
                 msg = await self.client.get_messages("me", ids=int(message))
             else:
-                # Tras restaurar el índice o perder la respuesta del primer envío.
+                # Tras restaurar la base de datos o perder la respuesta del primer envío.
                 matches = await self.client.get_messages("me", search=marker, limit=2)
                 if len(matches) > 1:
-                    raise TelegramInputError("Hay varias copias del índice en Telegram")
+                    raise TelegramInputError(
+                        "Hay varias copias de la base de datos en Telegram"
+                    )
                 msg = matches[0] if matches else None
             if meta(self.db, "index_sync", "1") != "1":
                 return
@@ -341,11 +356,13 @@ class Telegram:
             if msg:
                 if (
                     msg.chat_id != self.owner
-                    or msg.raw_text != caption
+                    or index_marker(msg.raw_text) != marker
                     or not msg.document
-                    or msg.file.name != name
+                    or msg.file.name not in BACKUP_NAMES
                 ):
-                    raise TelegramInputError("El mensaje del índice ha cambiado")
+                    raise TelegramInputError(
+                        "El mensaje de la base de datos ha cambiado"
+                    )
                 restored = meta(self.db, "index_restore")
                 if restored:
                     original = await self.client.download_media(msg, file=bytes)
@@ -368,7 +385,7 @@ class Telegram:
                     "me", file, caption=caption, force_document=True, silent=True
                 )
             if not saved or not saved.document or saved.document.size != len(payload):
-                raise OSError("Telegram no confirmó el índice")
+                raise OSError("Telegram no confirmó la base de datos")
             return saved.id
 
     async def resolve(self, part):
@@ -449,7 +466,7 @@ async def upload_one(gw):
     try:
         payload = await asyncio.to_thread(path.read_bytes)
         gw.decrypt(part, payload)
-        # En Estándar el índice basta para representar un archivo vacío.
+        # En Estándar la base de datos basta para representar un archivo vacío.
         if not payload:
             with db:
                 db.execute(
@@ -505,10 +522,7 @@ async def save_snapshot(gw):
     if not meta(db, "index_id"):
         with db:
             set_meta(db, "index_id", secrets.token_hex(16))
-    sync(db)
-    copy = await asyncio.to_thread(
-        snapshot, gw.spool.parent, gw.cipher, meta(db, "index_digest")
-    )
+    copy = await asyncio.to_thread(snapshot, gw.spool.parent, meta(db, "index_digest"))
     if not copy:
         return
     digest, payload = copy
@@ -517,7 +531,7 @@ async def save_snapshot(gw):
         with db:
             set_meta(db, "index_message", message)
             set_meta(db, "index_digest", digest)
-            set_meta(db, "index_mode", meta(db, "mode", "inherited"))
+            set_meta(db, "index_mode", meta(db, "mode", "standard"))
             set_meta(db, "index_time", int(time.time()))
             db.execute(
                 "DELETE FROM td_meta WHERE name IN ('index_restore','index_error')"
@@ -543,12 +557,12 @@ async def worker(gw):
             except TelegramInputError as exc:
                 with gw.db:
                     set_meta(gw.db, "index_error", exc)
-                print(f"Índice sin sincronizar. {exc}.", flush=True)
+                print(f"Base de datos sin sincronizar. {exc}.", flush=True)
                 last = gw.db.total_changes
                 retry = time.monotonic() + 60
-            except (OSError, sqlite3.Error, errors.RPCError, ValueError) as exc:
+            except (OSError, *DB_ERRORS, errors.RPCError, ValueError) as exc:
                 print(
-                    f"Índice pendiente ({type(exc).__name__}). Se reintentará automáticamente.",
+                    f"Copia pendiente ({type(exc).__name__}). Se reintentará automáticamente.",
                     flush=True,
                 )
                 retry = time.monotonic() + 60

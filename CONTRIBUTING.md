@@ -24,7 +24,7 @@ yarn test
 yarn build
 ```
 
-Incluye `drive/vault.js` si cambias el cliente. Comprueba en un navegador el acceso, las vistas previas y Preferencias. Conserva los archivos originales de Cloudreve y sus sumas. Los cambios en SQLite deben admitir instalaciones previas. Mantén la compatibilidad con las claves y los bloques existentes.
+Incluye `drive/vault.js` si cambias el cliente. Comprueba en un navegador el acceso, las vistas previas y Preferencias. Conserva los archivos originales de la interfaz y sus sumas. Los cambios en SQLite deben admitir instalaciones previas. Mantén la compatibilidad con las claves y los bloques existentes.
 
 ## Revisión y publicación
 

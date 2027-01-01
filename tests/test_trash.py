@@ -6,17 +6,49 @@ from drive.catalog import ROOT, configure, create, node, open_db
 from drive.files import change, resolve
 from drive.gateway import Gateway
 
-HOME = "cloudreve://my/"
-BIN = "cloudreve://trash/"
+HOME = "tgvault://my/"
+BIN = "tgvault://trash/"
 
 
 @pytest.fixture
 def gw(tmp_path):
-    (tmp_path / "master.key").write_bytes(bytes(32))
     with closing(open_db(tmp_path)) as db:
         configure(db, "http://localhost")
         create(db, ROOT, "P")
         yield Gateway(tmp_path, db, None)
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_delete_folder_with_telegram_blocks(gw, keep):
+    db = gw.db
+    with db:
+        db.execute("INSERT INTO td_objects VALUES('key',4,'etag',0)")
+        db.execute(
+            "INSERT INTO td_parts(key,num,size,message,document) VALUES('key',1,4,42,73)"
+        )
+        create(db, resolve(db, HOME + "P"), "file", "key", 4)
+        change(gw, "DELETE file", {"uris": [HOME + "P"]})
+        change(gw, "DELETE file", {"uris": [BIN + "P"], "unlink": keep})
+    assert not db.execute("SELECT 1 FROM td_objects").fetchone()
+    assert not db.execute("SELECT 1 FROM td_parts").fetchone()
+    assert (
+        bool(db.execute("SELECT 1 FROM td_retired WHERE message=42").fetchone()) != keep
+    )
+
+
+@pytest.mark.asyncio
+async def test_keep_requires_completed_upload(gw):
+    await gw.put("key", None, 1, b"test")
+    with gw.db:
+        create(gw.db, ROOT, "file", "key", 4)
+    with pytest.raises(ValueError, match="Telegram"), gw.db:
+        change(
+            gw,
+            "DELETE file",
+            {"uris": [HOME + "file"], "skip_soft_delete": True, "unlink": True},
+        )
+    assert resolve(gw.db, HOME + "file")
+    assert gw.db.execute("SELECT local FROM td_parts").fetchone()[0]
 
 
 @pytest.mark.parametrize("copy", [True, False])
@@ -67,5 +99,5 @@ def test_empty_nested_trash_only_once(gw):
     gw.db.execute("INSERT INTO td_trash VALUES(?,?, 'C', 1)", (child, p))
     change(gw, "DELETE file/trash", {})
     assert not gw.db.execute(
-        "SELECT 1 FROM FSitems WHERE Id IN (?,?)", (p, child)
+        "SELECT 1 FROM entries WHERE id IN (?,?)", (p, child)
     ).fetchone()

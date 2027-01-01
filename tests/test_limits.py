@@ -26,9 +26,7 @@ async def test_login_limit_by_peer_or_configured_proxy(tmp_path, monkeypatch, tr
                 headers={"X-Forwarded-For": forwarded},
                 remote=peer,
                 content_length=40,
-                json=AsyncMock(
-                    return_value={"password": "bad", "email": "a@example.org"}
-                ),
+                json=AsyncMock(return_value={"password": "bad", "username": "a"}),
             )
             return json.loads((await ui.api(req)).body)["code"]
 
