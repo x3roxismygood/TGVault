@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import secrets
 import time
@@ -151,6 +152,93 @@ async def site(tmp_path, monkeypatch, unused_tcp_port_factory, language):
                 create(db, "0", "Prueba.txt", "data/sample", 4)
                 create(db, "0", "Carpeta")
             yield url, username, password
+
+
+@pytest.mark.asyncio
+async def test_transfer_controls(tmp_path, unused_tcp_port_factory, monkeypatch):
+    port = browser_port(unused_tcp_port_factory)
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
+    monkeypatch.setattr("drive.files.BLOCK", 1024)
+    password = secrets.token_hex(18)
+    await setup(tmp_path, "user", password, url)
+    root = tmp_path / "instance"
+    source = tmp_path / "vídeo de prueba.bin"
+    content = secrets.token_bytes(2049)
+    source.write_bytes(content)
+    remote = AsyncMock(sending=None)
+    remote.send.side_effect = [(1, 21), (2, 22), (3, 23)]
+    accept, release = asyncio.Event(), asyncio.Event()
+
+    async def download(part):
+        await release.wait()
+        return remote.send.call_args_list[part["message"] - 1].args[0]
+
+    remote.download.side_effect = download
+    with closing(open_db(root)) as db:
+        async with (
+            running(root, db, remote) as (_, gw),
+            playwright.async_playwright() as pw,
+        ):
+            put = gw.put
+
+            async def hold(*args):
+                await accept.wait()
+                return await put(*args)
+
+            monkeypatch.setattr(gw, "put", hold)
+            browser = await pw.chromium.launch(channel="chrome")
+            page = await browser.new_page(locale="es-ES")
+            page.set_default_timeout(12000)
+            await page.goto(url)
+            await page.fill("#username", "user")
+            await page.press("#username", "Enter")
+            await page.fill("#password", password)
+            await page.press("#password", "Enter")
+            await page.get_by_text("Mis archivos", exact=True).first.wait_for()
+            await page.evaluate("()=>navigator.serviceWorker.ready.then(()=>true)")
+            await page.get_by_role("button", name="Nuevo", exact=True).click()
+            async with page.expect_file_chooser() as picker:
+                await page.get_by_text("Subir archivos", exact=True).click()
+            await (await picker.value).set_files(source)
+            row = page.locator('.tgv-transfer[data-direction="upload"]')
+            await row.get_by_role("button", name="Pausar").click()
+            accept.set()
+            await playwright.expect(row).to_have_attribute("data-state", "paused")
+            await row.get_by_role("button", name="Reanudar").click()
+            await row.get_by_text("Subido", exact=True).wait_for()
+            assert await row.get_attribute("data-confirmed") == "0"
+            assert await row.get_attribute("data-percent") != "100"
+            while await upload_one(gw):
+                pass
+            await playwright.expect(row).to_have_attribute("data-state", "completed")
+            assert await row.get_attribute("data-confirmed") == str(len(content))
+            await page.keyboard.press("Escape")
+            await (
+                page.locator("[data-rect-id]")
+                .filter(has_text=source.name)
+                .first.click(button="right")
+            )
+            await page.get_by_text("Descargar", exact=True).first.click()
+            await page.get_by_role("button", name="Transferencias").first.click()
+            downloads = page.locator('.tgv-transfer[data-direction="download"]')
+            row = downloads.first
+            await playwright.expect(row).to_have_attribute("data-state", "downloading")
+            await row.get_by_role("button", name="Cancelar").click()
+            await playwright.expect(row).to_have_attribute("data-state", "cancelled")
+            assert await row.get_attribute("data-percent") != "100"
+            release.set()
+            async with page.expect_download() as downloaded:
+                await row.get_by_role("button", name="Reintentar").click()
+            assert (await (await downloaded.value).path()).read_bytes() == content
+            await playwright.expect(downloads).to_have_count(2)
+            await playwright.expect(downloads.last).to_have_attribute(
+                "data-state", "cancelled"
+            )
+            await playwright.expect(row).to_have_attribute("data-state", "delivered")
+            assert await row.get_attribute("data-browser") == str(len(content))
+            assert not await page.locator("iframe[src*='?transfer=']").count()
+            await browser.close()
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,22 @@
 import { upload } from "./upload.mjs";
+import { beginUpload, download, transfers, workerProgress } from "./transfers.mjs";
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
 import { archiveInfo, passwordKey, passkey, recover, restore, signingKey, signFrame, answer, unlock, transform } from "./keys.mjs";
 
 let t, locale;
-window.tgvUpload = (uploader, send, status, clear) => upload(uploader, send, status, clear, t);
+window.tgvTransfers = transfers;
+window.tgvDownload = download;
+window.tgvUpload = async (uploader, send, status, clear) => {
+  const row = beginUpload(uploader, status);
+  try {
+    await upload(uploader, send, status, clear, t, row);
+  } catch (error) {
+    if (uploader.cancelToken.token.reason) row.finish("cancelled");
+    else row.finish("error", Object.keys(t).find(key => t[key] === error.message) || "checkConnection");
+    throw error;
+  }
+};
+navigator.serviceWorker?.addEventListener("message", workerProgress);
 
 function errorText(err) {
   if (err.name === "NotAllowedError") return t.denied;
@@ -31,6 +44,7 @@ window.tgvLanguage = (language, messages) => {
   }
   locale = language;
   t = messages;
+  transfers.language(language, messages);
   if (sessionStorage.getItem("tgv-relock")) {
     sessionStorage.removeItem("tgv-relock");
     warn(t.unlock);
@@ -164,6 +178,7 @@ const open = XMLHttpRequest.prototype.open;
 XMLHttpRequest.prototype.open = function (method, url, ...options) {
   const path = new URL(url, location.href).pathname;
   if (method.toUpperCase() === "DELETE" && path.startsWith("/api/v4/session/")) {
+    transfers.clear(true);
     lock();
     channel?.postMessage("lock");
   }

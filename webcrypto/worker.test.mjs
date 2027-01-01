@@ -143,6 +143,44 @@ test("a lost HTTP response does not send an accepted frame twice", async () => {
   assert.deepEqual(sent, [0, 1]);
 });
 
+test("local acceptance, a retry and an unconfirmed final frame do not finish an upload", async () => {
+  const { Transfer } = await import("./transfers.mjs");
+  const row = new Transfer("upload", { name: "test", size: 10 });
+  row.uploaded({ complete: true, server: 10, pending: 2, confirmed: 0, sending: 5 });
+  assert.equal(row.loaded, 5);
+  row.uploaded({ complete: true, server: 10, pending: 2, confirmed: 0, sending: 0, retry: 10 });
+  assert.equal(row.loaded, 5);
+  row.uploaded({ complete: true, server: 10, pending: 1, confirmed: 5, sending: 5 });
+  assert.ok(row.percent < 100);
+  assert.equal(row.confirmed, 5);
+  assert.equal(row.server, 10);
+  row.uploaded({ complete: true, server: 10, pending: 0, confirmed: 10 });
+  assert.equal(row.percent, 100);
+  assert.equal(row.state, "completed");
+  const empty = new Transfer("upload", { name: "empty", size: 0 });
+  empty.uploaded({ complete: true });
+  assert.equal(empty.percent, 0);
+  empty.uploaded({ complete: true, pending: 0, confirmed: 0, server: 0 });
+  assert.equal(empty.percent, 100);
+});
+
+test("only browser delivery of the full length finishes a download", async () => {
+  const { Transfer } = await import("./transfers.mjs");
+  const row = new Transfer("download", { name: "test", size: 10 });
+  row.worker({ state: "downloading", loaded: 0 });
+  row.downloaded({ state: "sent", received: 10, sent: 10 }, true);
+  assert.ok(row.percent < 100);
+  row.worker({ state: "decrypting", loaded: 5 });
+  assert.ok(row.percent < 100);
+  row.worker({ state: "delivered", loaded: 5 });
+  assert.equal(row.state, "error");
+  assert.ok(row.percent < 100);
+  const good = new Transfer("download", { name: "test", size: 10 });
+  good.worker({ state: "delivered", loaded: 10 });
+  assert.equal(good.state, "delivered");
+  assert.equal(good.percent, 100);
+});
+
 test("the worker reports delivered bytes, cancellation and truncated downloads", async () => {
   const url = "https://example.org/content/file";
   let id;
@@ -213,4 +251,16 @@ test("the worker reports delivered bytes, cancellation and truncated downloads",
   assert.equal(updates.at(-1).state, "error");
   assert.equal(updates.at(-1).error, "corrupt");
   assert.ok(!JSON.stringify(updates).includes(context));
+});
+test("active transfers and recent UUID downloads stay visible above past jobs", async () => {
+  const { transfers } = await import("./transfers.mjs");
+  const rows = [
+    { id: "c-192", started: 7, ended: 8 },
+    { id: 1, started: 10, ended: 11 },
+    { id: "a-42", started: 3 },
+  ];
+  rows.sort(transfers.compare("default"));
+  assert.deepEqual(rows.map(row => row.started), [3, 10, 7]);
+  rows.sort(transfers.compare("reverse"));
+  assert.deepEqual(rows.map(row => row.started), [3, 7, 10]);
 });

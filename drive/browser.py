@@ -29,6 +29,14 @@ def asset_prefix(archive):
 
 
 def streaming_upload(content):
+    download = b"else window.location.assign(s.urls[0].url)"
+    if content.count(download) != 1:
+        raise ValueError("Ha cambiado la transferencia de archivos")
+    content = content.replace(
+        download,
+        b"else window.tgvDownload(e,s.urls[0].url,()=>n(vg(e,t)),"
+        b"(id,method)=>n(Ee('/file/transfer/'+id,{method},{...$e,bypassSnackbar:()=>true})))",
+    )
     for anchor, replacement in (
         (
             b"class CM extends _a{async uploadChunk(t)",
@@ -53,6 +61,64 @@ def streaming_upload(content):
     ):
         if content.count(anchor) != 1:
             raise ValueError(f"Ha cambiado la subida por bloques: {anchor!r}")
+        content = content.replace(anchor, replacement)
+    return content
+
+
+def transfer_panel(content):
+    # Conservamos el diálogo, los controles y la lista virtual de la interfaz.
+    # Las filas de reanudación siguen usando su selector de archivos original.
+    subscribe = b"o.useSyncExternalStore(window.tgvTransfers.subscribe,window.tgvTransfers.snapshot)"
+    for anchor, replacement in (
+        (
+            b"i=M(a=>a.globalState.uploadTaskCount)",
+            b"revision=" + subscribe + b",i=M(a=>a.globalState.uploadTaskCount)",
+        ),
+        (
+            b'return i?e.jsx(T,{sx:{position:"relative"}',
+            b'return i||window.tgvTransfers.count()?e.jsx(T,{sx:{position:"relative"}',
+        ),
+        (
+            b'title:s("uploader.uploadList"),enterDelay:0,children:e.jsx(K,{onClick:n',
+            (
+                b'title:s("tgvault.transfers"),enterDelay:0,children:e.jsx(K,{'
+                b'"aria-label":s("tgvault.transfers"),onClick:n'
+            ),
+        ),
+        (
+            b'badgeContent:i,color:"secondary",children:e.jsx(Pd,{})',
+            (
+                b'badgeContent:0,color:"secondary",children:e.jsx("span",{'
+                b'className:"tgv-transfer-icon",ref:window.tgvTransfers.badge,children:e.jsx(Pd,{})})'
+            ),
+        ),
+        (
+            b"r.processedSize/r.totalSize*100",
+            b"window.tgvTransfers.percent()",
+        ),
+        (
+            b'children:c("uploadTasks")',
+            b'children:window.tgvText("tgvault.transfers")',
+        ),
+        (
+            b"const A=n.filter(gn[v]).sort(id[_])",
+            b"const A=window.tgvTransfers.rows(n,gn[v],v).sort(window.tgvTransfers.compare(_))",
+        ),
+        (
+            b"itemContent:(z,B)=>e.jsx(Qc,",
+            b'itemContent:(z,B)=>B.mount?e.jsx("div",{ref:B.mount},B.id):e.jsx(Qc,',
+        ),
+        (
+            b"[n,x,m,v,_,C]",
+            b"[n,x,m,v,_,C," + subscribe + b"]",
+        ),
+        (
+            b"cleanFinished:()=>l(A=>A.filter(gn.ongoing))",
+            b"cleanFinished:()=>{window.tgvTransfers.clear();l(A=>A.filter(gn.ongoing))}",
+        ),
+    ):
+        if content.count(anchor) != 1:
+            raise ValueError(f"Ha cambiado el panel de transferencias: {anchor!r}")
         content = content.replace(anchor, replacement)
     return content
 
@@ -270,7 +336,7 @@ def read_asset(assets, name, prefix):
                 )
             )
         if name.startswith("assets/FrameManagerBundle-"):
-            content = content.replace(
+            content = transfer_panel(content).replace(
                 b'lang:t("artPlayerLocaleCode",{ns:"common"})',
                 b"...window.tgvPlayer()",
             )

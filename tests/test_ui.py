@@ -6,6 +6,7 @@ import secrets
 import tarfile
 import zipfile
 from contextlib import closing
+from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import png
@@ -33,6 +34,32 @@ def test_only_frontend_is_distributed():
             assert not path.endswith(
                 (".db", ".session", ".key", ".exe", ".go", "/go.mod")
             )
+
+
+def test_transfer_panel():
+    with zipfile.ZipFile(WEB) as ui:
+        entry = re.search(rb'src="/(assets/index-[^"]+\.js)"', ui.read("index.html"))[
+            1
+        ].decode()
+        frame = next(
+            p for p in ui.namelist() if p.startswith("assets/FrameManagerBundle-")
+        )
+        assert b"window.tgvDownload(" in read_asset(ui, entry, "assets/test/")
+        assert b"window.tgvTransfers.rows(" in read_asset(ui, frame, "assets/test/")
+        for path, anchor in (
+            (entry, b"else window.location.assign(s.urls[0].url)"),
+            (frame, b"const A=n.filter(gn[v]).sort(id[_])"),
+        ):
+            with pytest.raises(ValueError, match="transferencia"):
+                read_asset(
+                    Mock(
+                        read=Mock(
+                            return_value=ui.read(path).replace(anchor, b"missing")
+                        )
+                    ),
+                    path,
+                    "assets/test/",
+                )
 
 
 def test_details_bundle():

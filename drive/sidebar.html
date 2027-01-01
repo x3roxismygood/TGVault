@@ -60,6 +60,65 @@
   }
   body .MuiTypography-h5:has(+ p .tgv-empty-upload) { color: var(--secondary); font-weight: bold; }
   body .tgv-empty-upload { margin-top: 16px; }
+  .tgv-transfer-icon { display: flex; align-items: center; gap: 4px; }
+  .tgv-transfer-icon:not([data-percent=""])::after {
+    content: attr(data-percent);
+    color: var(--accent);
+    font: bold 13px Arial, sans-serif;
+  }
+  .tgv-transfer {
+    padding: 12px 16px 4px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    color: var(--secondary);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  .tgv-transfer > div { display: flex; align-items: center; gap: 8px; }
+  .tgv-transfer > div[hidden], .tgv-transfer button[hidden] { display: none; }
+  .tgv-transfer :is(bdi, .status, details) { flex: 1; min-width: 0; }
+  .tgv-transfer bdi { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tgv-transfer :is(bdi, strong) { color: #171A1F; font-weight: bold; }
+  html:has(meta[name="theme-color"][content="#20242B" i]) .tgv-transfer :is(bdi, strong) { color: #FFF; }
+  .tgv-transfer svg { width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 2; }
+  .tgv-transfer[data-direction="download"] svg { transform: scaleY(-1); }
+  .tgv-transfer progress {
+    display: block;
+    width: 100%;
+    height: 6px;
+    border: 0;
+    background: var(--line);
+    border-radius: 6px;
+    overflow: hidden;
+    margin: 8px 0;
+  }
+  .tgv-transfer progress::-webkit-progress-bar { background: var(--line); }
+  .tgv-transfer progress::-webkit-progress-value { background: #199DE3; }
+  .tgv-transfer progress::-moz-progress-bar { background: #199DE3; }
+  .tgv-transfer .rate { max-width: 64%; text-align: end; }
+  .tgv-transfer .server { gap: 4px; }
+  .tgv-transfer p { margin: 4px 0; }
+  .tgv-transfer p:empty { display: none; }
+  .tgv-transfer[data-state="error"] :is(p, .status) { color: #C62828; }
+  html:has(meta[name="theme-color"][content="#20242B" i]) .tgv-transfer[data-state="error"] :is(p, .status) {
+    color: #FF7B72;
+  }
+  .tgv-transfer > div:last-child { align-items: start; flex-wrap: wrap; }
+  .tgv-transfer :is(button, summary) {
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    color: var(--accent);
+    font: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    padding: 12px 0;
+  }
+  .tgv-transfer details[open] { flex-basis: 100%; }
+  .tgv-transfer details[open] ~ .pause { margin-inline-start: auto; }
+  .tgv-transfer dd { text-align: end; margin: 0; }
+  .tgv-transfer dl { display: grid; grid-template-columns: 1fr auto; margin: 0; gap: 4px 8px; }
   @media (pointer: coarse) {
     .MuiMenu-paper .MuiMenuItem-root { min-height: 44px; padding-inline: 12px; }
   }
