@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 from drive import tgvault
 from drive.catalog import DB_NAME, LEGACY_SCHEME, create, meta, open_db, set_meta
+from drive.files import change
 from drive.gateway import Gateway
 from drive.telegram import bind, sync_index, upload_one
 from drive.tgvault import running, setup
@@ -391,6 +392,94 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         await page.reload()
         await playwright.expect(heading).to_have_text(translated["title"])
         assert not errors
+        await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,width", [("es-ES", 1280), ("en-US", 390)])
+async def test_file_details(site, tmp_path, language, width):
+    url, username, password = site
+    root = tmp_path / "instance"
+    with closing(open_db(root)) as db, db:
+        gw = Gateway(root, db, None)
+        await gw.put("data/private", None, 1, b"test")
+        db.execute("UPDATE td_formats SET mode='enhanced' WHERE key='data/private'")
+        db.execute(
+            "INSERT INTO td_private VALUES('data/private',?,4)",
+            ("v2.4." + "a" * 64 + "." + "b" * 32,),
+        )
+        tagged = create(db, "0", "Notas.txt", "data/private", 4)
+        db.execute(
+            "INSERT INTO td_metadata VALUES(?,?)",
+            (tagged["id"], '{"tag:Personal":"#123456"}'),
+        )
+        folder = create(db, "0", "Origen")
+        create(db, folder["id"], "Borrado.txt", "data/sample", 4)
+        change(gw, "DELETE file", {"uris": ["tgvault://my/Origen/Borrado.txt"]})
+
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page(
+            locale=language,
+            viewport={"width": width, "height": 844},
+            has_touch=width < 600,
+            is_mobile=width < 600,
+        )
+        labels = await (
+            await page.request.get(f"{url}/locales/{language}/application.json")
+        ).json()
+        files, text = labels["fileManager"], labels["tgvault"]
+        await page.goto(url)
+        await page.fill("#username", username)
+        await page.press("#username", "Enter")
+        await page.fill("#password", password)
+        await page.press("#password", "Enter")
+        panel = page.locator('[role="tabpanel"]:visible')
+        for name in ("Prueba.txt", "Notas.txt", "Carpeta", "Borrado.txt"):
+            if name != "Prueba.txt":
+                await page.goto(
+                    url
+                    + (
+                        "/home?path=tgvault://trash/"
+                        if name == "Borrado.txt"
+                        else "/home"
+                    )
+                )
+            row = page.locator("main").get_by_text(name, exact=True).first
+            if name == "Notas.txt":
+                badge = page.locator("main [data-tgv-key]")
+                await playwright.expect(badge).to_have_text(
+                    text["enhanced"] + ": aaaaaaaa"
+                )
+                await playwright.expect(
+                    badge.locator(".MuiChip-label")
+                ).to_have_attribute("data-tgv-state", text["locked"])
+            await row.click(button="right")
+            async with page.expect_response("**/file/info?*") as info:
+                await page.get_by_role(
+                    "menuitem", name=files["viewDetails"], exact=True
+                ).click()
+            assert (await info.value).ok
+            await panel.get_by_text(text["modified"], exact=True).wait_for()
+            lines = [line for line in (await panel.inner_text()).splitlines() if line]
+            expected = [files["type"], files["folder"]]
+            if name == "Borrado.txt":
+                expected.append(files["originalLocation"])
+                assert "Origen" in lines
+            expected.append(files["size"])
+            if name != "Carpeta":
+                expected.append(text["protection"])
+                assert (
+                    text["enhanced"] + ": aaaaaaaa"
+                    if name == "Notas.txt"
+                    else text["standard"]
+                ) in lines
+            expected += [text["created"], text["modified"]]
+            if name == "Notas.txt":
+                assert lines[-2:] == [files["tags"], "Personal"]
+                lines = lines[:-2]
+            assert lines[1::2] == expected
+            assert await panel.evaluate("el => el.scrollWidth <= el.clientWidth")
         await browser.close()
 
 

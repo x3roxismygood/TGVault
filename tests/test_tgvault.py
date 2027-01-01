@@ -194,6 +194,9 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                         data=body[offset : offset + BLOCK],
                     )
                 assert (await api("GET", "user/capacity"))["used"] == usage + size
+                info = await api("GET", "file/info", params={"uri": uri})
+                assert info["metadata"]["tgv:mode"] == "standard"
+                assert not any(key.startswith("tag:") for key in info["metadata"])
                 assert (
                     db.execute(
                         "SELECT Size FROM entries WHERE name=?", (uri.split("/")[-1],)

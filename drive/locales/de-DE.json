@@ -35,6 +35,9 @@
       "emptyImage": "Kein Bild festgelegt"
     }
   },
+  "protection": "Schutz",
+  "created": "Erstellt",
+  "modified": "Geändert",
   "title": "Sicherheitsmodus",
   "intro": "Wähle den Schutz für neue Uploads und Änderungen.",
   "back": "← Zurück zu den Einstellungen",

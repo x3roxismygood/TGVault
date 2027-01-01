@@ -34,6 +34,9 @@
       "emptyImage": "Nenhuma imagem definida"
     }
   },
+  "protection": "Proteção",
+  "created": "Criação",
+  "modified": "Modificação",
   "title": "Modo de segurança",
   "intro": "Escolha como proteger novos envios e edições.",
   "back": "← Voltar às preferências",

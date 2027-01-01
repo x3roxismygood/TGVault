@@ -40,6 +40,9 @@
       "emptyImage": "Nessuna immagine impostata"
     }
   },
+  "protection": "Protezione",
+  "created": "Creazione",
+  "modified": "Modifica",
   "title": "Modalità di sicurezza",
   "intro": "Scegli come proteggere i prossimi caricamenti e le modifiche.",
   "back": "← Torna alle preferenze",

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import re
 import secrets
 import tarfile
 import zipfile
@@ -11,6 +12,7 @@ import png
 import pytest
 from aiohttp import ClientSession, CookieJar
 
+from drive.browser import file_details, read_asset
 from drive.catalog import LEGACY_SCHEME, create, meta, node, open_db, set_meta
 from drive.files import change, client_scheme, describe, listing, resolve, uri_for
 from drive.gateway import Gateway
@@ -31,6 +33,33 @@ def test_only_frontend_is_distributed():
             assert not path.endswith(
                 (".db", ".session", ".key", ".exe", ".go", "/go.mod")
             )
+
+
+def test_details_bundle():
+    with zipfile.ZipFile(WEB) as ui:
+        entry = re.search(rb'src="/(assets/index-[^"]+\.js)"', ui.read("index.html"))[
+            1
+        ].decode()
+        original = ui.read(entry)
+        script = read_asset(ui, entry, "assets/test/")
+        assert script.count(b't("tgvault.created")') == 1
+        assert script.count(b't("tgvault.modified")') == 1
+        assert b't("tgvault.protection")' in script
+        assert b"l.jsx(OSe,{target:e})" not in script
+        assert b't("application:fileManager.storageUsed")' not in script
+        for anchor in (
+            b'l.jsx(Hr,{title:t("fileManager.parentFolder")',
+            b'l.jsx(Hr,{title:t("application:fileManager.createdAt")',
+            b'l.jsx(Hr,{title:t("application:fileManager.storageUsed")',
+            b'onClick:v,underline:"hover",children:t("fileManager.calculate")',
+            b"l.jsx(OSe,{target:e})",
+            b"v=m.useMemo(()=>Aj(t),[t])",
+            b"d.map(x=>l.jsx(Du,",
+        ):
+            assert anchor in original
+            changed = original.replace(anchor, b"missing", 1)
+            with pytest.raises(ValueError, match="detalles"):
+                file_details(changed)
 
 
 def test_original_distribution():

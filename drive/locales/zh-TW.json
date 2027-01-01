@@ -36,6 +36,9 @@
       "emptyImage": "未設定圖片"
     }
   },
+  "protection": "保護方式",
+  "created": "建立時間",
+  "modified": "修改時間",
   "title": "安全模式",
   "intro": "選擇如何保護日後上傳和編輯的檔案。",
   "back": "← 返回偏好設定",

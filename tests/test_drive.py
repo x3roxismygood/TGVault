@@ -7,7 +7,16 @@ import pytest
 from aiohttp import web
 from telethon import errors
 
-from drive.catalog import OLD_TABLES, SCHEMA, configure, import_tree, meta, move, node
+from drive.catalog import (
+    OLD_TABLES,
+    SCHEMA,
+    configure,
+    create,
+    import_tree,
+    meta,
+    move,
+    node,
+)
 from drive.files import describe
 from drive.gateway import Gateway, byte_range
 from drive.telegram import Telegram, authenticate, bind, upload_one
@@ -30,6 +39,29 @@ def tdrive():
     src.executescript(OLD_TABLES)
     yield src
     src.close()
+
+
+def test_protection_is_not_a_tag(db):
+    configure(db, "http://localhost")
+    db.execute("INSERT INTO td_objects VALUES('key',4,'etag',0)")
+    db.execute("INSERT INTO td_formats VALUES('key','maximum',NULL)")
+    db.execute(
+        "INSERT INTO td_private VALUES('key',?,4)",
+        ("v1.4." + "a" * 64 + "." + "b" * 32,),
+    )
+    folder = create(db, "0", "Carpeta")
+    item = create(db, folder["id"], "Prueba", "key", 4)
+    db.execute(
+        "INSERT INTO td_metadata VALUES(?,?)", (item["id"], '{"tag:Máxima":"#123456"}')
+    )
+    for extended in (False, True):
+        attrs = describe(db, item["id"], extended)["metadata"]
+        assert attrs["tgv:mode"] == "maximum"
+        assert attrs["tgv:recipient"] == "a" * 64
+        assert {k: v for k, v in attrs.items() if k.startswith("tag:")} == {
+            "tag:Máxima": "#123456"
+        }
+    assert describe(db, folder["id"], True)["size"] == 4
 
 
 def test_import_and_sync(db, tdrive):

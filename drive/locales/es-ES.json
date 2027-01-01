@@ -35,6 +35,9 @@
       "emptyImage": "No se ha elegido ninguna imagen"
     }
   },
+  "protection": "Protección",
+  "created": "Creado",
+  "modified": "Modificado",
   "title": "Modo de seguridad",
   "intro": "Elige cómo proteger las próximas subidas y ediciones.",
   "back": "← Volver a Preferencias",
@@ -148,7 +151,7 @@
   "saved": "Cambio guardado. Se aplicará a las próximas subidas y ediciones.",
   "opened": "Abierto",
   "oldPrivate": "Privado anterior",
-  "oldEncryption": "Cifrado anterior",
+  "oldEncryption": "Cifrado antiguo",
   "trashRetention": "Puedes restaurar los archivos desde la papelera hasta que los elimines definitivamente.",
   "skipSoftDeleteDes": "Omite la papelera. No podrás recuperar estos elementos desde TGVault.",
   "unlinkOnlyDes": "Elimina los elementos de TGVault y conserva sus bloques en Mensajes guardados, incluso si ejecutas la purga.",

@@ -34,6 +34,9 @@
       "emptyImage": "Aucune image définie"
     }
   },
+  "protection": "Protection",
+  "created": "Création",
+  "modified": "Modification",
   "title": "Mode de sécurité",
   "intro": "Choisissez la protection des prochains envois et modifications.",
   "back": "← Retour aux préférences",

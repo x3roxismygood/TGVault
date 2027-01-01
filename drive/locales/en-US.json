@@ -12,6 +12,9 @@
       "languageDes": "Choose the display language."
     }
   },
+  "protection": "Protection",
+  "created": "Created",
+  "modified": "Modified",
   "title": "Security mode",
   "intro": "Choose how to protect new uploads and edits.",
   "back": "← Back to Preferences",

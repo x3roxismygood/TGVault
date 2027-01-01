@@ -26,7 +26,6 @@ from .catalog import (
 )
 from .database import INTEGRITY_ERRORS
 from .gateway import sha
-from .i18n import label
 from .privacy import CONTEXT, context
 from .privacy import overhead as frame_size
 
@@ -194,23 +193,10 @@ def describe(
     if not row["folder"]:
         attrs["thumb:disabled"] = ""
         attrs["tgv:mode"] = row["mode"] or "unknown"
-        mode = row["mode"]
-        protection = label(
-            mode
-            if mode in ("standard", "enhanced", "maximum")
-            else "oldEncryption"
-            if mode == "inherited"
-            else "unknown"
-        )
         if row["context"]:
             attrs["tgv:recipient"] = row["context"].split(".")[2]
-            if row["mode"] == "inherited":
-                protection = label("oldPrivate")
-            protection += ": " + attrs["tgv:recipient"][:8]
         else:
             attrs.pop("tgv:recipient", None)
-        if row["mode"] != "import":
-            attrs["tag:" + protection] = "#199DE3"
     if row["old_name"]:
         parent = row["old_parent"]
         if originals is not None:
@@ -235,6 +221,12 @@ def describe(
     if row["source"]:
         result["primary_entity"] = row["source"].split("/")[-1]
     if extended:
+        if row["folder"]:
+            result["size"] = db.execute(
+                TREE
+                + "SELECT coalesce(sum(size),0) FROM entries JOIN tree USING(id) WHERE NOT folder",
+                (item,),
+            ).fetchone()[0]
         info = {
             "storage_used": result["size"],
             "storage_policy": POLICY,

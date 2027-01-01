@@ -1103,10 +1103,9 @@ function updatePanel() {
     archive = null;
     panel = undefined;
   }
-  for (const badge of document.querySelectorAll("[data-rect-id] .MuiChip-label")) {
-    const id = /: ([a-f0-9]{8})$/.exec(badge.textContent);
-    if (!id || ![t.maximum, t.enhanced, t.oldPrivate].includes(badge.textContent.slice(0, id.index))) continue;
-    badge.dataset.tgvState = pair?.id.startsWith(id[1]) ? t.opened : t.locked;
+  for (const badge of document.querySelectorAll("[data-tgv-key]")) {
+    const label = badge.querySelector(".MuiChip-label");
+    if (label) label.dataset.tgvState = pair?.id === badge.dataset.tgvKey ? t.opened : t.locked;
   }
   if (
     location.pathname !== "/settings" ||

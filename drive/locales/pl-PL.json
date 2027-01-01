@@ -32,6 +32,9 @@
       "emptyImage": "Brak obrazu"
     }
   },
+  "protection": "Ochrona",
+  "created": "Utworzono",
+  "modified": "Zmodyfikowano",
   "title": "Tryb ochrony",
   "intro": "Wybierz ochronę nowych i edytowanych plików.",
   "back": "← Wróć do preferencji",

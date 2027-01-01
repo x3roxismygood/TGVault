@@ -16,6 +16,9 @@
       "directoryDownloadSkipAllDescription": "将跳过所有同名文件。"
     }
   },
+  "protection": "保护方式",
+  "created": "创建时间",
+  "modified": "修改时间",
   "title": "安全模式",
   "intro": "选择如何保护今后上传和编辑的文件。",
   "back": "← 返回偏好设置",

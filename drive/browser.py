@@ -28,6 +28,62 @@ def asset_prefix(archive):
     return f"assets/tgvault-{digest.hexdigest()[:16]}/"
 
 
+def file_details(content):
+    dates = (
+        b'l.jsx(Hr,{title:t("application:fileManager.createdAt"),content:l.jsx(gs,{variant:"body2",datetime:e.created_at})}),'
+        b'l.jsx(Hr,{title:t("application:fileManager.modifiedAt"),content:l.jsx(gs,{variant:"body2",datetime:e.updated_at})}),'
+    )
+    if content.count(dates) != 2:
+        raise ValueError("Han cambiado las fechas del panel de detalles")
+    content = content.replace(dates, b"", 1)
+    for old, new in (
+        (
+            b'l.jsx(Hr,{title:t("fileManager.parentFolder")',
+            b'l.jsx(Hr,{title:t("fileManager.folder")',
+        ),
+        (b't("application:fileManager.createdAt")', b't("tgvault.created")'),
+        (b't("application:fileManager.modifiedAt")', b't("tgvault.modified")'),
+        (
+            b'l.jsx(Hr,{title:t("application:fileManager.storageUsed"),content:e.extended_info?p(e.extended_info.storage_used):l.jsx(un,{variant:"text",width:75})})',
+            b'l.jsx(Hr,{title:t("tgvault.protection"),content:vaultProtection(e,t)})',
+        ),
+        (
+            b'content:s===void 0?l.jsx(un,{variant:"text",width:75}):l.jsx(Mo,{href:"#",onClick:v,underline:"hover",children:t("fileManager.calculate")})',
+            b'content:e.extended_info?p(e.size):l.jsx(un,{variant:"text",width:75})',
+        ),
+        (b",l.jsx(OSe,{target:e})", b""),
+        (b"v=m.useMemo(()=>Aj(t),[t])", b"v=useFileBadges(t)"),
+        (
+            b"d.map(x=>l.jsx(Du,",
+            b'd.map(x=>x.protection?l.jsx(Z2,{size:"small",label:x.protection,"data-tgv-key":x.recipient}, "protection"):l.jsx(Du,',
+        ),
+    ):
+        if content.count(old) != 1:
+            raise ValueError(f"Ha cambiado el panel de detalles: {old[:64]!r}")
+        content = content.replace(old, new, 1)
+    return content + FILE_BADGES
+
+
+# Aj solo lee las etiquetas del usuario. La lista muestra aparte el modo de cifrado.
+FILE_BADGES = b"""
+function vaultProtection(file, t) {
+  const mode = file.metadata?.["tgv:mode"];
+  const key = file.metadata?.["tgv:recipient"];
+  const name = mode === "import" ? "standard" : mode === "inherited" ? "oldEncryption" : mode;
+  return t("tgvault." + (name || "unknown")) + (key ? ": " + key.slice(0, 8) : "");
+}
+
+function useFileBadges(file) {
+  const {t} = ze();
+  const tags = Aj(file) || [];
+  const mode = file.metadata?.["tgv:mode"];
+  if (mode === "maximum" || mode === "enhanced" || mode === "inherited")
+    tags.unshift({protection: vaultProtection(file, t), recipient: file.metadata["tgv:recipient"]});
+  return tags;
+}
+"""
+
+
 def read_asset(assets, name, prefix):
     if name == "version.json":
         return json.dumps(FRONTEND).encode()
@@ -67,6 +123,8 @@ def read_asset(assets, name, prefix):
         content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
         if name.startswith("assets/index-"):
+            if b"application:fileManager.basicInfo" in content:
+                content = file_details(content)
             # El cliente guarda los idiomas en local durante siete días.
             content = (
                 content.replace(b"backends:[d3,a3]", b"backends:[a3]")
