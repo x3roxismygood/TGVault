@@ -1,6 +1,7 @@
 import base64
 import secrets
 import time
+import zipfile
 from contextlib import closing
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -11,6 +12,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
+from drive import tgvault
 from drive.catalog import DB_NAME, LEGACY_SCHEME, create, meta, open_db, set_meta
 from drive.gateway import Gateway
 from drive.telegram import bind, sync_index, upload_one
@@ -51,6 +53,84 @@ def browser_port(unused_tcp_port_factory):
         port = unused_tcp_port_factory()
         if port >= 1024 and port not in blocked:
             return port
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["chrome", "firefox"])
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_reload_after_update(
+    tmp_path, monkeypatch, unused_tcp_port_factory, engine, legacy
+):
+    port = browser_port(unused_tcp_port_factory)
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
+    await setup(tmp_path, "user", secrets.token_hex(18), url)
+    root = tmp_path / "instance"
+    async with playwright.async_playwright() as pw:
+        browser = await (
+            pw.chromium.launch(channel="chrome")
+            if engine == "chrome"
+            else pw.firefox.launch()
+        )
+        page = await browser.new_page(locale="es-ES")
+        page.set_default_timeout(15000)
+        paths = []
+        page.on("request", lambda req: paths.append(urlsplit(req.url).path))
+        with closing(open_db(root)) as db:
+            with monkeypatch.context() as previous:
+                if legacy:
+                    with zipfile.ZipFile(tgvault.WEB) as archive:
+                        previous.setattr(
+                            tgvault,
+                            "WORKER",
+                            b'self.addEventListener("install", e => e.waitUntil(self.skipWaiting()));'
+                            b'self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));'
+                            + archive.read("sw.js"),
+                        )
+                async with running(root, db, None):
+                    await page.goto(url)
+                    await page.locator("#username").wait_for()
+                    await page.wait_for_function(
+                        "() => !!navigator.serviceWorker.controller"
+                    )
+                    await page.evaluate("""async () => {
+                        localStorage.setItem("test", "1");
+                        await caches.open("other");
+                        await caches.open("workbox-precache-v2-" + location.origin + "/other/");
+                    }""")
+                    await page.reload()
+                    await page.locator("#username").wait_for()
+                    if legacy:
+                        assert await page.evaluate(
+                            "async () => !!(await caches.match('/index.html', {ignoreSearch:true}))"
+                        )
+            monkeypatch.setattr(
+                tgvault,
+                "SIDEBAR",
+                tgvault.SIDEBAR + '<meta name="test-version" content="2">',
+            )
+            monkeypatch.setattr(
+                tgvault,
+                "CLIENT",
+                tgvault.CLIENT + b"\ndocument.body.dataset.build = '2';",
+            )
+            async with running(root, db, None):
+                await page.reload(wait_until="commit")
+                await page.locator('meta[name="test-version"]').wait_for(
+                    state="attached"
+                )
+                await page.locator('body[data-build="2"]').wait_for(state="attached")
+                await page.locator("#username").wait_for()
+                assert "/api/ui/refresh" not in paths
+                await page.wait_for_function(
+                    "() => !!navigator.serviceWorker.controller"
+                )
+                assert await page.evaluate("()=>localStorage.getItem('test')") == "1"
+                assert set(await page.evaluate("() => caches.keys()")) == {
+                    "other",
+                    f"workbox-precache-v2-{url}/other/",
+                }
+        await browser.close()
 
 
 @pytest_asyncio.fixture
@@ -377,14 +457,23 @@ async def test_delete_dialog(site, language, scheme, width):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("language,mode", [("es-ES", "enhanced"), ("es-ES", "maximum")])
+@pytest.mark.parametrize("language", ["es-ES"])
+@pytest.mark.parametrize(
+    "engine,mode",
+    [("chrome", "enhanced"), ("firefox", "enhanced"), ("chrome", "maximum")],
+)
 async def test_protected_download(
-    site, mode, tmp_path, unused_tcp_port_factory, monkeypatch
+    site, engine, mode, tmp_path, unused_tcp_port_factory, monkeypatch
 ):
     url, username, password = site
     async with playwright.async_playwright() as pw:
-        browser = await pw.chromium.launch(channel="chrome")
-        page = await browser.new_page(locale="es-ES")
+        browser = await (
+            pw.chromium.launch(channel="chrome")
+            if engine == "chrome"
+            else pw.firefox.launch()
+        )
+        context = await browser.new_context(locale="es-ES")
+        page = await context.new_page()
         page.set_default_timeout(15000)
         await page.goto(url)
         await page.fill("#username", username)
@@ -413,6 +502,7 @@ async def test_protected_download(
         )
         assert b"Prueba.txt" not in (tmp_path / "instance" / DB_NAME).read_bytes()
         await page.reload()
+        await page.locator("#tgv-warning").wait_for()
         await page.locator(".option.on").filter(has_text="Bloqueado").wait_for()
         await page.locator(f'[data-mode="{mode}"]').click()
         if mode == "maximum":
@@ -433,6 +523,44 @@ async def test_protected_download(
         await page.get_by_role("button", name="Nuevo", exact=True).click()
         source = tmp_path / "Prueba.bin"
         source.write_bytes(b"abc" + bytes(32 * 1024**2) + b"fin")
+        changes = []
+        if mode == "enhanced":
+            updater = await context.new_page()
+            await updater.goto(url + "/home")
+            await updater.get_by_text("Prueba.txt", exact=True).first.wait_for()
+            await page.bring_to_front()
+            upload = tgvault.upload
+            read = Gateway.read
+
+            async def update_worker(stage):
+                monkeypatch.setattr(
+                    tgvault, "WORKER", tgvault.WORKER + b"\n// " + stage.encode()
+                )
+                await updater.evaluate("""async () => {
+                    const reg = await navigator.serviceWorker.ready;
+                    await reg.update();
+                }""")
+                changes.append(stage)
+
+            async def during_upload(gw, uid, index, body, sealed):
+                if not changes and sealed and index == 0:
+                    await update_worker("upload")
+                return await upload(gw, uid, index, body, sealed)
+
+            async def during_download(gw, req, key, headers):
+                if (
+                    changes == ["upload"]
+                    and req.method == "GET"
+                    and "X-TGV-Context" in headers
+                ):
+                    await update_worker("download")
+                return await read(gw, req, key, headers)
+
+            monkeypatch.setattr(tgvault, "upload", during_upload)
+            monkeypatch.setattr(Gateway, "read", during_download)
+            await page.evaluate(
+                "window.updates = 0; navigator.serviceWorker.addEventListener('controllerchange', () => window.updates++)"
+            )
         async with page.expect_file_chooser() as picker:
             await page.get_by_text("Subir archivos", exact=True).click()
         await (await picker.value).set_files(source)
@@ -443,9 +571,15 @@ async def test_protected_download(
             .filter(has_text="Prueba.bin")
             .first.click(button="right")
         )
+        if mode == "enhanced":
+            await page.wait_for_function("() => window.updates === 1")
         async with page.expect_download() as download:
             await page.get_by_text("Descargar", exact=True).first.click()
         assert (await (await download.value).path()).read_bytes() == source.read_bytes()
+        if mode == "enhanced":
+            assert changes == ["upload", "download"]
+            await page.wait_for_function("() => window.updates === 2")
+            assert not await page.locator("#tgv-warning").count()
         if mode == "maximum":
             await page.goto(url + "/settings?tab=preference")
             await page.locator('[data-mode="maximum"]').click()

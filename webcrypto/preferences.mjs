@@ -29,6 +29,10 @@ window.tgvLanguage = (language, messages) => {
   }
   locale = language;
   t = messages;
+  if (sessionStorage.getItem("tgv-relock")) {
+    sessionStorage.removeItem("tgv-relock");
+    warn(t.unlock);
+  }
   document.querySelector('meta[name="description"]').content = t.description;
   const code = document.getElementById("tgv-code");
   if (code) code.placeholder = t.code;
@@ -76,7 +80,11 @@ function lock() {
   pair = undefined;
   render();
 }
-window.addEventListener("pagehide", lock);
+window.addEventListener("pagehide", () => {
+  const unlocked = !!pair;
+  lock();
+  if (unlocked) sessionStorage.setItem("tgv-relock", "1");
+});
 channel?.addEventListener("message", () => { lock(); active = undefined; });
 function warn(text) {
   let box = document.getElementById("tgv-warning");
@@ -106,12 +114,15 @@ async function workerReady() {
   });
 }
 async function checkWorker() {
-  channelReady = false;
   channelReady = await workerReady();
+  if (!channelReady && pair) warn(t.reload);
   render();
 }
 navigator.serviceWorker?.addEventListener("controllerchange", checkWorker);
 checkWorker();
+navigator.serviceWorker?.ready.then(({ active }) => {
+  if (!navigator.serviceWorker.controller) active?.postMessage("tgv-claim");
+});
 navigator.serviceWorker?.addEventListener("message", async (event) => {
   const { tgv, action, context, index, buffer } = event.data || {};
   if (tgv !== 1 || event.source !== navigator.serviceWorker.controller || !event.ports[0]) return;
@@ -1031,6 +1042,7 @@ async function mount(stack) {
           pair = next;
           delete pair.master;
         } else throw Error(t.wrongMode);
+        document.getElementById("tgv-warning")?.remove();
         if (mode.startsWith("old-") || mode === settings.mode) cancel();
         else {
           form.reset();

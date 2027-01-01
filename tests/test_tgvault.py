@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 import re
@@ -50,6 +49,7 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                 assert res.headers["Referrer-Policy"] == "no-referrer"
                 assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert "'sha256-" in res.headers["Content-Security-Policy"]
+                assert res.headers["Cache-Control"] == "no-cache"
                 html = await res.text()
                 assert 'media="print" onload=' not in html
                 assert res.status == 200 and "<title>TGVault</title>" in html
@@ -72,21 +72,22 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                     )
                     editor = prefix + "/" + Path(editor).name
                     async with client.get(site + "/sw.js") as worker:
-                        revision = hashlib.sha256(html.encode()).hexdigest()
+                        assert worker.headers["Cache-Control"] == "no-cache"
                         script = await worker.text()
-                        for path in [*resources, editor]:
-                            assert f'url:"{path[1:]}"' in script
-                        assert f'url:"index.html",revision:"{revision}"' in script
-                        assert (
-                            re.sub(
-                                r'url:"index.html",revision:"[a-f0-9]+"',
-                                f'url:"index.html",revision:"{revision}"',
-                                original.read("sw.js")
-                                .decode()
-                                .replace('"assets/', f'"{prefix[1:]}/'),
-                            )
-                            == script.split("// End TGVault worker", 1)[1].lstrip()
-                        )
+                        assert "precache" not in script.lower()
+                        assert "NavigationRoute" not in script
+                        assert "importScripts" not in script
+                        assert "skipWaiting()" in script and "clients.claim()" in script
+                        assert "X-TGV-Context" in script
+                        assert "clients.navigate" not in script
+                    for path in (
+                        "/index.html",
+                        "/assets/" + Path(entry).name,
+                        "/assets/tgvault-v6/" + Path(entry).name,
+                    ):
+                        async with client.get(site + path) as raw:
+                            assert raw.status == 200
+                            assert raw.headers["Cache-Control"] == "no-cache"
                     for path in [
                         *resources,
                         editor,
@@ -103,6 +104,11 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                                 assert f'="{LEGACY_SCHEME}://"'.encode() in expected
                                 assert b'="tgvault://"' in content
                                 assert b"Powered by" not in content
+                                assert b"backends:[a3]" in content
+                                assert (
+                                    b"y.isUpdate&&window.location.reload()"
+                                    not in content
+                                )
                                 assert editor[1:].encode() in content
                             if path == editor:
                                 assert f'"{LEGACY_SCHEME}:"'.encode() in expected
@@ -113,18 +119,27 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
                             elif path == "/version.json":
                                 assert json.loads(content)["name"] == "tgvault"
                             elif path.startswith("/locales/"):
+                                assert resource.headers["Cache-Control"] == "no-cache"
                                 assert b"TGVault" in content
                                 assert b" - " in content
                             else:
                                 assert content == expected
                             assert " \xb7 ".encode() not in content
                             assert " \u2022 ".encode() not in content
+            script = re.search(r'src="(/brand/vault\.js\?v=[a-f0-9]+)"', html)[1]
+            async with client.get(site + script) as res:
+                assert res.headers["Cache-Control"] == "no-cache"
+                assert b"tgvLanguage" in await res.read()
+            async with client.get(site + "/brand/vault.js?v=anterior") as res:
+                assert res.headers["Cache-Control"] == "no-cache"
+                assert "/api/ui/refresh" not in await res.text()
             async with client.get(site + "/api/ui/refresh") as res:
                 assert res.status == 200 and res.headers["Cache-Control"] == "no-store"
                 recovery = await res.text()
                 assert "registration.unregister()" in recovery
                 assert "localStorage" not in recovery
             async with client.get(site + "/manifest.json") as res:
+                assert res.headers["Cache-Control"] == "no-cache"
                 manifest = await res.json()
                 assert res.headers["X-Content-Type-Options"] == "nosniff"
                 assert manifest["short_name"] == manifest["name"] == "TGVault"

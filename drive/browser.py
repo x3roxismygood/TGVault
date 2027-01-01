@@ -1,5 +1,6 @@
 """Compatibility for saved links and browsers with an older offline frontend."""
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -11,16 +12,23 @@ from .i18n import LANGUAGES, label, language
 
 FRONTEND = {"name": "tgvault", "version": "4.20.0"}
 
-# El módulo principal también se importa desde otros módulos. Todos deben
-# compartir la misma ruta, tanto en las precargas de Vite como en Workbox.
-ASSET_PREFIX = "assets/tgvault-v6/"
 LOCALES = {
     "locales/" + path.parent.name + "/" + path.name: path.read_bytes()
     for path in Path(__file__).with_name("locales").glob("*/*.json")
 }
 
 
-def read_asset(assets, name):
+def asset_prefix(archive):
+    # Los imports relativos de Vite comparten ruta. También versionamos las
+    # sustituciones que se aplican aquí, aunque no cambie el ZIP.
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256")
+    digest.update(Path(__file__).read_bytes())
+    digest.update(LEGACY_SCHEME.encode())
+    return f"assets/tgvault-{digest.hexdigest()[:16]}/"
+
+
+def read_asset(assets, name, prefix):
     if name == "version.json":
         return json.dumps(FRONTEND).encode()
     content = LOCALES[name] if name in LOCALES else assets.read(name)
@@ -61,7 +69,11 @@ def read_asset(assets, name):
         if name.startswith("assets/index-"):
             # El cliente guarda los idiomas en local durante siete días.
             content = (
-                content.replace(b'prefix:"i18next_res_"', b'prefix:"tgvault-v6-res_"')
+                content.replace(b"backends:[d3,a3]", b"backends:[a3]")
+                .replace(
+                    b'i==null||i.addEventListener("controlling",y=>{y.isUpdate&&window.location.reload()}),',
+                    b"",
+                )
                 .replace(
                     b'{code:"es-ES",displayName:"Espa',
                     b'{code:"eu-ES",displayName:"Euskara"},{code:"es-ES",displayName:"Espa',
@@ -216,7 +228,7 @@ def read_asset(assets, name):
             b'"Invalid ' + LEGACY_SCHEME.encode() + b' uri"',
             b'Le.t("tgvault.invalidURI")',
         )
-        content = content.replace(b'"assets/', b'"' + ASSET_PREFIX.encode())
+        content = content.replace(b'"assets/', b'"' + prefix.encode())
     return content
 
 
@@ -282,6 +294,28 @@ LINK_UPGRADE = r"""<script>
   localStorage.setItem(key, JSON.stringify(state));
 })();
 </script>""".replace("{legacy}", LEGACY_SCHEME)
+
+
+# El HTML de Workbox carga vault.js desde la red. Solo esa navegación
+# tiene que repetirse cuando el nuevo worker haya tomado el control.
+UPDATE_PAGE = b"""
+(async () => {
+  const registration = await navigator.serviceWorker?.getRegistration("/");
+  if (registration) {
+    await registration.update();
+    const worker = registration.installing || registration.waiting || registration.active;
+    if (worker && worker.state !== "activated") {
+      await new Promise((resolve, reject) => {
+        worker.onstatechange = () => {
+          if (worker.state === "activated") resolve();
+          if (worker.state === "redundant") reject();
+        };
+      });
+    }
+  }
+  location.reload();
+})();
+"""
 
 
 async def refresh_ui(request):

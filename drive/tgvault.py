@@ -33,7 +33,14 @@ from .backup import (
     restore_index,
     sealed_header,
 )
-from .browser import ASSET_PREFIX, LINK_UPGRADE, LOCALES, read_asset, refresh_ui
+from .browser import (
+    LINK_UPGRADE,
+    LOCALES,
+    UPDATE_PAGE,
+    asset_prefix,
+    read_asset,
+    refresh_ui,
+)
 from .catalog import (
     BLOCK,
     LEGACY_SCHEME,
@@ -234,10 +241,12 @@ class UI:
                 "TD_TRUSTED_PROXIES requiere direcciones IP separadas por comas"
             ) from None
         self.links = {}
+        self.legacy_transfers = 0
         self.privacy = Preferences(self.db)
         self.site = meta(self.db, "site")
+        self.prefix = asset_prefix(WEB)
         self.index = assets.read("index.html").replace(
-            b"/assets/", b"/" + ASSET_PREFIX.encode()
+            b"/assets/", b"/" + self.prefix.encode()
         )
         # El módulo inicia las traducciones y necesita que vault.js ya esté cargado.
         self.index = self.index.replace(
@@ -248,7 +257,7 @@ class UI:
             "siteName": "TGVault",
             "siteDes": DESCRIPTION,
             "siteScript": SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
-            + f'<script src="/brand/vault.js?v={sha(CLIENT)[:16]}" data-session="{LEGACY_SCHEME}_session"></script>',
+            + f'<script src="/brand/vault.js?v={{version}}" data-session="{LEGACY_SCHEME}_session"></script>',
             "pwa_small_icon": "/brand/favicon.ico",
             "pwa_medium_icon": "/brand/192.png",
         }.items():
@@ -257,6 +266,8 @@ class UI:
         self.index = self.index.replace(
             b''' media="print" onload="this.media='all'"''', b""
         )
+        self.version = sha(self.index + CLIENT)[:16]
+        self.index = self.index.replace(b"{version}", self.version.encode())
         hashes = [
             "'sha256-"
             + base64.b64encode(
@@ -269,19 +280,6 @@ class UI:
             "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; "
             "form-action 'self'; worker-src 'self' blob:; script-src 'self' "
             + " ".join(hashes)
-        )
-        # Workbox must cache the rendered page, not reuse the original ZIP's
-        # revision across changes to siteScript.
-        revision = hashlib.sha256(self.index).hexdigest().encode()
-        self.worker = (
-            WORKER
-            + b"\n"
-            + re.sub(
-                rb'url:"index.html",revision:"[a-f0-9]+"',
-                b'url:"index.html",revision:"' + revision + b'"',
-                read_asset(assets, "sw.js"),
-                count=1,
-            )
         )
         if not meta(self.db, "password"):
             raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
@@ -453,6 +451,17 @@ class UI:
             and req.method not in ("GET", "HEAD")
         ):
             raise web.HTTPConflict(text=label("pendingRestore"))
+        # Los workers anteriores a la actualización no usan Web Locks.
+        if (
+            req.path.startswith(("/private/", "/api/v4/file/"))
+            and req.headers.get("X-TGV-Sealed") == "1"
+            and "X-TGV-Worker" not in req.headers
+        ):
+            self.legacy_transfers += 1
+            try:
+                return await handler(req)
+            finally:
+                self.legacy_transfers -= 1
         return await handler(req)
 
     async def restore(self, req):
@@ -1041,11 +1050,16 @@ class UI:
 
     async def static(self, req):
         name = req.match_info["name"]
-        if name.startswith(ASSET_PREFIX):
-            name = "assets/" + name[len(ASSET_PREFIX) :]
+        versioned = name.startswith(self.prefix)
+        if versioned:
+            name = "assets/" + name[len(self.prefix) :]
+        elif name.startswith("assets/tgvault-"):
+            name = re.sub(r"^assets/tgvault-(?:v\d+|[a-f0-9]{16})/", "assets/", name)
         if name == "brand/vault.js":
             return web.Response(
-                body=CLIENT,
+                body=CLIENT
+                if req.query.get("v", self.version) == self.version
+                else UPDATE_PAGE + CLIENT,
                 content_type="text/javascript",
                 headers={"Cache-Control": "no-cache"},
             )
@@ -1081,7 +1095,8 @@ class UI:
                         }
                         for size in (192, 512)
                     ],
-                }
+                },
+                headers={"Cache-Control": "no-cache"},
             )
         if name not in self.assets.NameToInfo and name not in LOCALES:
             if name.startswith(("assets/", "static/", "locales/", "api/", "brand/")):
@@ -1095,9 +1110,13 @@ class UI:
         if name == "index.html":
             content = self.index
         elif name == "sw.js":
-            content = self.worker
+            while self.legacy_transfers:
+                await asyncio.sleep(0.25)
+            content = WORKER
         else:
-            content = await asyncio.to_thread(read_asset, self.assets, name)
+            content = await asyncio.to_thread(
+                read_asset, self.assets, name, self.prefix
+            )
         mime = (
             "text/javascript"
             if name.endswith((".js", ".mjs"))
@@ -1109,7 +1128,7 @@ class UI:
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "public,max-age=31536000,immutable"
-                if name.startswith("assets/")
+                if versioned
                 else "no-cache",
             },
         )

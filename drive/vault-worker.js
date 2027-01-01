@@ -1,8 +1,8 @@
-// Runs before the bundled navigation fallback. Never keep private keys in the worker.
+// Never keep private keys in the worker.
 (() => {
   const block = 32 * 1024 * 1024;
   const header = "X-TGV-Context";
-  const sealed = { "X-TGV-Sealed": "1" };
+  const sealed = { "X-TGV-Sealed": "1", "X-TGV-Worker": "3" };
   const pattern = /^v[12]\.(\d+)\.([a-f0-9]{64})\.[a-f0-9]{32}$/;
   async function warning(event, key) {
     const client = event.clientId ? await self.clients.get(event.clientId) :
@@ -14,10 +14,47 @@
     return Response.json({ code: 400, msg: await warning(event, key), data: null });
   }
 
-  self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
-  self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+  // El nuevo worker espera a que el anterior entregue el último bloque.
+  const transfers = "tgvault-transfers";
+  async function install() {
+    if (self.registration.active) {
+      // Deja que termine la respuesta y que entre el siguiente bloque de la subida.
+      let busy;
+      do {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const { held } = await navigator.locks.query();
+        busy = held.some(lock => lock.name === transfers);
+      } while (busy);
+    }
+    await self.skipWaiting();
+  }
+  self.addEventListener("install", (event) => event.waitUntil(install()));
+
+  async function activate() {
+    await self.clients.claim();
+    for (const name of await caches.keys()) {
+      if (name.startsWith("workbox-") && name.endsWith("-" + self.registration.scope)) {
+        await caches.delete(name);
+      }
+    }
+  }
+  self.addEventListener("activate", (event) => event.waitUntil(activate()));
+  const downloads = new Map();
+  const transferId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   self.addEventListener("message", (e) => {
+    if (e.data === "tgv-claim") e.waitUntil(self.clients.claim());
     if (e.data === "tgv-version") e.ports[0].postMessage(2);
+    // Las descargas del navegador no siempre traen el clientId de la pestaña.
+    const id = e.data?.tgvStart;
+    if (transferId.test(id) && e.source?.id && !downloads.has(id)) {
+      downloads.set(id, {
+        client: e.source, abort: new AbortController(),
+        timer: setTimeout(() => downloads.delete(id), 30000),
+      });
+      e.ports[0]?.postMessage(id);
+    }
+    const job = downloads.get(e.data?.tgvCancel);
+    if (job && e.source?.id === job.client.id) job.abort.abort();
   });
 
   function ask(client, action, context, index, buffer) {
@@ -41,6 +78,7 @@
   }
 
   function setSignature(headers, sealed) {
+    headers.set("X-TGV-Worker", "3");
     headers.set("X-TGV-Signer", sealed.signer);
     headers.set("X-TGV-Signature", sealed.signature);
     headers.set("X-TGV-Sealed", "1");
@@ -118,20 +156,23 @@
   function rangeOf(range, size) {
     if (!range) return [0, size];
     const m = /^bytes=(\d*)-(\d*)$/.exec(range);
-    if (!m || (!m[1] && !m[2])) return null;
-    const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
-    const end = m[1] && m[2] ? Math.min(Number(m[2]) + 1, size) : size;
+    if (!m || (!m[1] && !m[2]) || m[1].length > 20 || m[2].length > 20) return null;
+    const clamp = value => BigInt(value) >= BigInt(size) ? size : Number(value);
+    const start = m[1] ? clamp(m[1]) : size - clamp(m[2]);
+    const end = m[1] && m[2] ? clamp(BigInt(m[2]) + 1n) : size;
     return start < end ? [start, end] : null;
   }
 
-  async function receive(event) {
+  async function receive(event, job) {
     const req = event.request;
-    const meta = await fetch(req.url, { method: "HEAD", headers: sealed, redirect: "error" });
+    const abort = job?.abort ?? new AbortController();
+    const meta = await fetch(req.url, { method: "HEAD", headers: sealed, redirect: "error", signal: abort.signal });
     if (!meta.ok) return new Response(null, { status: meta.status });
     const context = meta.headers.get(header);
     const match = pattern.exec(context);
     if (!match) throw new Error();
     const size = Number(match[1]);
+    if (!Number.isSafeInteger(size)) throw new Error();
     const overhead = context.startsWith("v2.") ? 60 : 1148;
     const range = req.headers.get("Range");
     const span = rangeOf(range, size);
@@ -144,7 +185,7 @@
     const options = { headers, status: range ? 206 : 200 };
     if (req.method === "HEAD") return new Response(null, options);
     // Browser-initiated downloads sometimes have no initiating client ID.
-    const windows = event.clientId
+    const windows = job ? [job.client] : event.clientId
       ? [await self.clients.get(event.clientId)]
       : await self.clients.matchAll({ type: "window" });
     let client;
@@ -154,20 +195,27 @@
         break;
       }
     }
-    if (!client) throw new Error();
+    if (!client) throw Error("locked");
     let index = Math.floor(start / block);
-    const abort = new AbortController();
     async function read() {
-      const begin = index * (block + overhead);
+      const begin = BigInt(index) * BigInt(block + overhead);
       const n = Math.min(block, size - index * block);
       const resp = await fetch(req.url, {
-        headers: { ...sealed, Range: "bytes=" + begin + "-" + (begin + n + overhead - 1) },
+        headers: {
+          ...sealed,
+          ...(job && (index + 1) * block < end ? { "X-TGV-Next": "1" } : {}),
+          Range: "bytes=" + begin + "-" + (begin + BigInt(n + overhead - 1)),
+        },
         signal: abort.signal,
         redirect: "error",
       });
-      if (resp.status !== 206 || resp.headers.get(header) !== context) throw new Error();
-      const plain = await ask(client, "open", context, index, await resp.arrayBuffer());
-      if (plain.byteLength !== n) throw new Error();
+      if (resp.status !== 206) throw Error(resp.headers.get("X-TGV-Error") || (resp.status === 410 ? "expired" : "failed"));
+      if (resp.headers.get(header) !== context) throw Error("corrupt");
+      const frame = await resp.arrayBuffer();
+      if (frame.byteLength !== n + overhead) throw Error("corrupt");
+      job?.report("decrypting");
+      const plain = await ask(client, "open", context, index, frame).catch(() => { throw Error("corrupt"); });
+      if (plain.byteLength !== n) throw Error("corrupt");
       const offset = index++ * block;
       return new Uint8Array(
         plain,
@@ -176,11 +224,12 @@
       );
     }
     // Authenticate the first frame before the browser starts saving a file.
-    const first = await read();
+    let first = await read();
     return new Response(
       new ReadableStream({
         start(controller) {
           if (first.length) controller.enqueue(first);
+          first = null;
           if (index * block >= end) controller.close();
         },
         async pull(controller) {
@@ -195,13 +244,67 @@
     );
   }
 
+  function transfer(event, run, id) {
+    const job = downloads.get(id);
+    let loaded = 0, last = 0;
+    if (job) {
+      clearTimeout(job.timer);
+      job.report = (state, error) => job.client.postMessage({ tgvDownload: id, loaded, state, error });
+      job.report("downloading");
+    }
+    event.respondWith(new Promise((resolve, reject) => {
+      // Chromium limita la duración del evento a cinco minutos. El bloqueo
+      // protege el flujo hasta el último byte sin prolongar el evento fetch.
+      navigator.locks.request(transfers, { mode: "shared" }, async () => {
+        const response = await run(job);
+        if (job && !response.ok) {
+          job.report("error", response.headers.get("X-TGV-Error") || (response.status === 410 ? "expired" : "failed"));
+          return resolve(new Response(null, { status: 204 }));
+        }
+        if (!response.body) return resolve(response);
+        // respondWith termina al entregar las cabeceras, antes de consumir el cuerpo.
+        const size = Number(response.headers.get("Content-Length"));
+        const { readable, writable } = new TransformStream(job ? {
+          transform(chunk, controller) {
+            loaded += chunk.byteLength;
+            if (loaded > size) throw Error("corrupt");
+            controller.enqueue(chunk);
+            if (performance.now() - last >= 200) {
+              job.report("downloading");
+              last = performance.now();
+            }
+          },
+          flush() {
+            if (loaded !== size) throw Error("corrupt");
+          },
+        } : undefined);
+        resolve(new Response(readable, response));
+        await response.body.pipeTo(writable, { signal: job?.abort.signal });
+        job?.report("delivered");
+      }).catch(err => {
+        if (!job) return reject(err);
+        const cancelled = err?.name === "AbortError" || job.abort.signal.aborted;
+        const reason = ["expired", "corrupt", "locked", "missing", "storage", "offline"].includes(err?.message) ? err.message : "failed";
+        job.report(cancelled ? "cancelled" : "error", cancelled ? undefined : reason);
+        resolve(new Response(null, { status: cancelled ? 204 : 423 }));
+      }).finally(() => {
+        if (job) downloads.delete(id);
+      });
+    }));
+  }
+
   self.addEventListener("fetch", (event) => {
     const url = new URL(event.request.url),
       path = url.pathname;
     if (url.origin !== self.location.origin) return;
-    // Workbox devolvería index.html al navegar a un enlace de descarga.
+    const id = event.request.method === "GET" ? url.searchParams.get("transfer") : null;
     if (path.startsWith("/content/")) {
       event.stopImmediatePropagation();
+      if (downloads.has(id)) {
+        transfer(event, job => fetch(event.request.url, {
+          headers: event.request.headers, signal: job.abort.signal, redirect: "error",
+        }), id);
+      }
       return;
     }
     const method = event.request.method;
@@ -211,17 +314,17 @@
       (method === "PUT" && ["/api/v4/file/upload", "/api/v4/file/content"].includes(path))
     ) {
       event.stopImmediatePropagation();
-      event.respondWith(send(event, path, chunk).catch(() => failure(event)));
+      transfer(event, () => send(event, path, chunk).catch(() => failure(event)));
     } else if (path.startsWith("/private/") && ["GET", "HEAD"].includes(method)) {
       event.stopImmediatePropagation();
-      event.respondWith(
+      transfer(event, job => job ? receive(event, job) :
         receive(event).catch(
           async () =>
             new Response(await warning(event), {
               status: 423,
               headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
             }),
-        ),
+        ), id,
       );
     }
   });
