@@ -175,7 +175,7 @@ async def test_multipart_restart_and_corruption(db, tmp_path):
 @pytest.mark.asyncio
 async def test_flood_wait_keeps_queue(db, tmp_path):
     client = AsyncMock()
-    client.send_file.side_effect = errors.FloodWaitError(None, capture=45)
+    client.upload_file.side_effect = errors.FloodWaitError(None, capture=45)
     gw = Gateway(tmp_path, db, Telegram(client, 1, db))
     await gw.put("data/file", None, 1, b"pending")
     await upload_one(gw)

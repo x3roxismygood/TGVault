@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import qrcode
-from telethon import TelegramClient, errors, types
+from telethon import TelegramClient, errors, functions, helpers, types
 
 from .backup import (
     DISK_THRESHOLD,
@@ -31,6 +31,7 @@ from .gateway import sha
 from .transfers import current_download
 
 PACKET = 512 * 1024
+UPLOAD_REQUESTS = 4
 BACKUP_NAMES = (DB_NAME + ".tgv", OLD_DB + ".tgv")
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
@@ -335,6 +336,8 @@ class Telegram:
     def __init__(self, client, owner, db):
         self.client, self.owner, self.db = client, owner, db
         self.lock = asyncio.Lock()
+        self.sending = None
+        self.upload_requests = UPLOAD_REQUESTS
         self.downloads = asyncio.Semaphore(2)
         self.requests = asyncio.Lock()
         self.next_read = self.spacing = 0.0
@@ -355,25 +358,135 @@ class Telegram:
         cooldown(self.db, exc)
         self.paused_until = int(meta(self.db, "wait_until"))
 
+    async def find_sent(self, pending):
+        local = pending["local"]
+        messages = await self.client.get_messages(
+            "me", search=local, limit=5, filter=types.InputMessagesFilterDocument
+        )
+        for msg in messages:
+            if (
+                msg.chat_id == self.owner
+                and msg.document
+                and msg.file
+                and msg.file.name == local + ".td"
+                and msg.document.size == pending["size"]
+            ):
+                payload = await self.client.download_media(msg, file=bytes)
+                if not payload or sha(payload) != pending["digest"]:
+                    raise OSError("El bloque recuperado no coincide")
+                return msg.id, msg.document.id
+
     def check_wait(self):
         if self.paused_until > time.time():
             raise TimeoutError("Pausa de Telegram")
 
+    async def upload(self, payload, local):
+        name = local + ".td"
+        if len(payload) <= 10 * 1024**2:
+            stream = io.BytesIO(payload)
+            stream.name = name
+            return await self.client.upload_file(stream, part_size_kb=512)
+
+        file_id = helpers.generate_random_long()
+        count = (len(payload) + PACKET - 1) // PACKET
+        missing = set(range(count))
+        accepted = 0
+
+        async def submit():
+            nonlocal accepted, wait
+            for index in pending:
+                if wait:
+                    return
+                self.check_wait()
+                packet = payload[index * PACKET : (index + 1) * PACKET]
+                try:
+                    ok = await self.client(
+                        functions.upload.SaveBigFilePartRequest(
+                            file_id, index, count, packet
+                        )
+                    )
+                except WAITS as exc:
+                    self.pause(exc)
+                    wait = exc
+                    return
+                if not ok:
+                    raise OSError("Telegram rechazó una parte")
+                missing.remove(index)
+                accepted += len(packet)
+                self.sending = (local, accepted)
+
+        # Una pausa corta no invalida las partes ya aceptadas con este file_id.
+        for attempt in range(3):
+            wait = None
+            pending = iter(sorted(missing))
+            jobs = [asyncio.create_task(submit()) for _ in range(self.upload_requests)]
+            try:
+                await asyncio.gather(*jobs)
+            finally:
+                for job in jobs:
+                    job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
+            if not wait:
+                break
+            self.upload_requests = max(1, self.upload_requests // 2)
+            if attempt == 2 or self.paused_until - time.time() > 30:
+                raise TimeoutError("Pausa de Telegram") from wait
+            while (delay := self.paused_until - time.time()) > 0:
+                await asyncio.sleep(delay)
+        return types.InputFileBig(file_id, count, name)
+
     async def send(self, payload, local):
         async with self.transfer():
-            data = io.BytesIO(payload)
-            data.name = local + ".td"
-            msg = await self.client.send_file(
-                "me",
-                data,
-                force_document=True,
-                part_size_kb=512,
-                allow_cache=False,
-                silent=True,
+            pending = self.db.execute(
+                "SELECT * FROM td_outbox WHERE local=?", (local,)
+            ).fetchone()
+            if pending:
+                saved = await self.find_sent(pending)
+                if saved:
+                    return saved
+            self.sending = (local, 0)
+            try:
+                uploaded = await self.upload(payload, local)
+            finally:
+                self.sending = None
+            self.check_wait()
+            media = types.InputMediaUploadedDocument(
+                uploaded,
+                "application/octet-stream",
+                [types.DocumentAttributeFilename(local + ".td")],
+                force_file=True,
             )
-            if not msg or not msg.document or msg.document.size != len(payload):
-                raise OSError("Telegram no confirmó el tamaño")
-            return msg.id, msg.document.id
+            # El identificador de Telegram debe sobrevivir incluso a un cierre
+            # entre la entrega del mensaje y la confirmación en SQLite.
+            request_id = int.from_bytes(
+                hashlib.sha256(local.encode()).digest()[:8], "little", signed=True
+            )
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO td_outbox VALUES(?,?,?,unixepoch())",
+                    (local, len(payload), sha(payload)),
+                )
+            result = await self.client(
+                functions.messages.SendMediaRequest(
+                    types.InputPeerSelf(), media, "", random_id=request_id, silent=True
+                )
+            )
+            if isinstance(result, types.UpdateShortSentMessage):
+                doc = getattr(result.media, "document", None)
+                if doc and doc.size == len(payload):
+                    return result.id, doc.id
+            for update in getattr(result, "updates", ()):
+                if isinstance(update, types.UpdateNewMessage):
+                    msg = update.message
+                    if (
+                        msg.chat_id == self.owner
+                        and msg.document
+                        and msg.file
+                        and msg.file.name == local + ".td"
+                        and msg.document.size == len(payload)
+                    ):
+                        return msg.id, msg.document.id
+            raise OSError("Telegram no confirmó el bloque")
 
     async def save_index(self, payload):
         async with self.transfer():
@@ -566,10 +679,28 @@ class Telegram:
                 offset += len(data)
 
     async def purge(self):
-        rows = self.db.execute(
-            "SELECT * FROM td_retired WHERE removed<unixepoch()-604800"
-        ).fetchall()
-        for row in rows:
+        # Una cancelación también puede llegar mientras falta la confirmación.
+        while (
+            pending
+            := self.db.execute("""SELECT * FROM td_outbox o WHERE started<unixepoch()-604800
+            AND NOT EXISTS (SELECT 1 FROM td_parts p WHERE p.local=o.local) LIMIT 1""").fetchone()
+        ):
+            async with self.transfer():
+                saved = await self.find_sent(pending)
+            with self.db:
+                if saved:
+                    self.db.execute(
+                        "INSERT OR IGNORE INTO td_retired VALUES(?,?,?)",
+                        (*saved, pending["started"]),
+                    )
+                self.db.execute(
+                    "DELETE FROM td_outbox WHERE local=?", (pending["local"],)
+                )
+        count = 0
+        while row := self.db.execute(
+            "SELECT * FROM td_retired WHERE removed<unixepoch()-604800 LIMIT 1"
+        ).fetchone():
+            count += 1
             async with self.transfer():
                 msg = await self.client.get_messages("me", ids=row["message"])
                 if msg:
@@ -590,7 +721,7 @@ class Telegram:
                         "DELETE FROM td_retired WHERE message=?", (row["message"],)
                     )
             await asyncio.sleep(2)
-        print(f"Bloques retirados procesados: {len(rows)}")
+        print(f"Bloques retirados procesados: {count}")
 
 
 async def upload_one(gw):
@@ -639,6 +770,7 @@ async def upload_one(gw):
         )
         return True
     with db:
+        db.execute("DELETE FROM td_outbox WHERE local=?", (part["local"],))
         changed = db.execute(
             """UPDATE td_parts SET local=NULL,message=?,document=?,error=NULL,
             retry=0 WHERE local=?""",

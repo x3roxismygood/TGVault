@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 import tracemalloc
 from contextlib import closing
@@ -6,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
+from telethon import types
 
-from drive import backup, files
+from drive import backup, files, telegram
 from drive.catalog import BLOCK, DB_NAME, SCHEMA, configure, open_db, set_meta
 from drive.gateway import Gateway, byte_range
 from drive.privacy import overhead
@@ -327,3 +329,109 @@ async def test_last_block_above_old_limit(gw, mode):
         files.change(gw, "DELETE file/trash", {})
     assert not db.execute("SELECT 1 FROM td_parts").fetchone()
     assert db.execute("SELECT count(*) FROM td_retired").fetchone()[0] == 9999
+
+
+class LostReply:
+    def __init__(self, crash):
+        self.crash = crash
+        self.sent = []
+        self.saved = []
+
+    async def upload_file(self, file, **kwargs):
+        return file
+
+    async def __call__(self, request):
+        assert isinstance(request.peer, types.InputPeerSelf)
+        self.sent.append(request.random_id)
+        self.body = request.media.file.getvalue()
+        doc = types.Document(
+            77,
+            0,
+            b"",
+            None,
+            request.media.mime_type,
+            len(self.body),
+            1,
+            request.media.attributes,
+        )
+        msg = types.Message(
+            55,
+            types.PeerUser(42),
+            media=types.MessageMediaDocument(document=doc),
+            out=True,
+        )
+        if self.crash is not ConnectionError or len(self.sent) > 1:
+            self.saved.append(msg)
+        if len(self.sent) == 1:
+            raise self.crash()
+        return types.Updates([types.UpdateNewMessage(msg, 1, 1)], [], [], None, 1)
+
+    async def get_messages(self, peer, **kwargs):
+        return self.saved[0] if "ids" in kwargs else self.saved
+
+    async def download_media(self, msg, file):
+        return self.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash", [TimeoutError, asyncio.CancelledError])
+async def test_lost_telegram_reply(tmp_path, crash):
+    client = LostReply(crash)
+    with closing(open_db(tmp_path)) as db:
+        configure(db, "http://localhost")
+        set_meta(db, "mode", "standard")
+        gw = Gateway(tmp_path, db, telegram.Telegram(client, 42, db))
+        await gw.put("data/file", None, 1, b"payload")
+        if crash is asyncio.CancelledError:
+            with pytest.raises(crash):
+                await upload_one(gw)
+        else:
+            assert await upload_one(gw)
+        assert list(gw.spool.iterdir())
+    with closing(open_db(tmp_path)) as db:
+        with db:
+            db.execute("UPDATE td_parts SET retry=0")
+        gw = Gateway(tmp_path, db, telegram.Telegram(client, 42, db))
+        assert await upload_one(gw)
+        assert len(client.sent) == 1
+        assert tuple(
+            db.execute("SELECT message,document FROM td_parts").fetchone()
+        ) == (55, 77)
+        assert not list(gw.spool.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_retry_uses_same_message_id(gw):
+    client = LostReply(ConnectionError)
+    gw.remote = telegram.Telegram(client, 42, gw.db)
+    await gw.put("data/file", None, 1, b"payload")
+    assert await upload_one(gw)
+    with gw.db:
+        gw.db.execute("UPDATE td_parts SET retry=0")
+    assert await upload_one(gw)
+    assert len(client.sent) == 2 and client.sent[0] == client.sent[1]
+    assert len(client.saved) == 1
+    assert not gw.db.execute("SELECT 1 FROM td_outbox").fetchone()
+    assert not list(gw.spool.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_lost_reply(gw, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    client = LostReply(TimeoutError)
+    gw.remote = telegram.Telegram(client, 42, gw.db)
+    monkeypatch.setattr(files, "BLOCK", 1)
+    uid = files.create_session(gw.db, {"uri": "tgvault://my/cancel", "size": 2})[
+        "session_id"
+    ]
+    await files.upload(gw, uid, 0, b"x")
+    assert await upload_one(gw)
+    with gw.db:
+        files.change(gw, "DELETE file/upload", {"id": uid})
+        gw.db.execute("UPDATE td_outbox SET started=0")
+    client.delete_messages = AsyncMock()
+    monkeypatch.setattr(telegram.asyncio, "sleep", AsyncMock())
+    await gw.remote.purge()
+    client.delete_messages.assert_awaited_once_with("me", [55])
+    assert not gw.db.execute("SELECT 1 FROM td_outbox").fetchone()
