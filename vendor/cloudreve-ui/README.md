@@ -12,8 +12,8 @@ El HTML servido también carga directamente las hojas de estilo para que la pol�
 
 ## Separación de componentes
 
-- El catálogo SQLite, la cola y la conexión a Telegram se ejecutan en Python y no importan módulos de Cloudreve. El explorador se comunica con la API mediante HTTP. Estos componentes son candidatos a una revisión de licencia independiente.
-- La integración web en `drive/tgvault.py` sirve el HTML adaptado y concatena los dos controladores en `sw.js`. Las extensiones de la barra y Preferencias dependen del DOM de Cloudreve. Conviene revisar esta distribución en conjunto antes de aplicar una licencia permisiva al código propio.
+- El catálogo SQLite, la cola y la conexión a Telegram se ejecutan en Python y no importan módulos de Cloudreve. El explorador se comunica con la API mediante HTTP.
+- La integración web en `drive/tgvault.py` sirve el HTML adaptado y concatena los dos controladores en `sw.js`. Las extensiones de la barra y Preferencias dependen del DOM de Cloudreve. TGVault se distribuye bajo la licencia [GPL-3.0-only](../../LICENSE).
 - Al redistribuir la interfaz, conserva su licencia, sus avisos, el código fuente correspondiente y las instrucciones de compilación. Que los ZIP originales no cambien no resuelve por sí solo si el resultado servido constituye una obra combinada. Consulta los [apartados 5 y 6 de la GPLv3](https://opensource.org/license/gpl-3-0).
 
 ## Compilación

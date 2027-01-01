@@ -34,7 +34,7 @@ Cuenta qué fallaba, cómo lo has probado y qué queda pendiente. Usa datos inve
 
 ## Publicar una versión
 
-1. Decide la licencia del código propio y revisa la redistribución de la interfaz.
+1. Comprueba que se incluye la [licencia GPL-3.0-only](LICENSE) de TGVault y revisa la redistribución de la interfaz.
 2. Iguala `drive.__version__` con el [historial de cambios](CHANGELOG.md) y comprueba que la CI pasa.
 3. Sube una etiqueta que empiece por `v`. GitHub ejecuta las pruebas y, si existe `LICENSE`, publica el ZIP y `SHA256SUMS`.
 4. Comprueba la descarga con `sha256sum -c SHA256SUMS`, o con `Get-FileHash` en PowerShell.

@@ -17,10 +17,8 @@ Gestor de archivos personal que utiliza Telegram para guardarlos.
 [![Forks](https://img.shields.io/github/forks/x3roxismygood/TGVault?style=social)](https://github.com/x3roxismygood/TGVault/forks)
 [![Issues](https://img.shields.io/github/issues/x3roxismygood/TGVault)](https://github.com/x3roxismygood/TGVault/issues)
 
-<!-- Activa estas insignias cuando existan un LICENSE en la raíz y una primera release.
 [![Licencia](https://img.shields.io/github/license/x3roxismygood/TGVault)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/x3roxismygood/TGVault)](https://github.com/x3roxismygood/TGVault/releases/latest)
--->
 
 [Inicio rápido](#inicio-rápido) -
 [Cifrado](#cifrado) -
@@ -322,7 +320,7 @@ Si quieres colaborar, lee [cómo contribuir](CONTRIBUTING.md). Los cambios de ca
 
 ## Licencias y créditos
 
-El código propio todavía no tiene licencia. Los componentes de terceros mantienen las suyas.
+TGVault se distribuye bajo la licencia [GPL-3.0-only](LICENSE). Los componentes de terceros mantienen sus propias licencias.
 
 - Interfaz web de [Cloudreve](https://github.com/cloudreve/cloudreve) 4.20.0, bajo [GPL v3](vendor/cloudreve-ui/LICENSE). Consulta sus [créditos y código fuente](vendor/cloudreve-ui/README.md).
 - Dependencias del cliente de cifrado: [avisos de licencia](webcrypto/NOTICE)
