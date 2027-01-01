@@ -117,7 +117,7 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
             ".MuiFormControl-root:has(#password) a"
         ).is_visible()
         await page.press("#password", "Enter")
-        item = page.get_by_text("Prueba.txt", exact=True).first
+        item = page.locator("main").get_by_text("Prueba.txt", exact=True).first
         await item.wait_for()
         if mobile:
             bar = await page.locator("header").bounding_box()
@@ -215,9 +215,11 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
             await page.evaluate("path => history.pushState({}, '', path)", path)
             await page.wait_for_url(url + "/home")
             await item.wait_for()
-        await page.evaluate("history.replaceState({}, '', '/settings?tab=security')")
-        await page.wait_for_url(url + "/settings")
-        await page.locator('input[maxlength="255"]').wait_for()
+            await page.evaluate(
+                "history.replaceState({}, '', '/settings?tab=security')"
+            )
+            await page.wait_for_url(url + "/settings")
+            await nick.wait_for()
         await page.goto(url + "/tasks")
         await page.wait_for_url(url + "/home")
         await item.wait_for()
