@@ -1,7 +1,9 @@
+import { upload } from "./upload.mjs";
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
 import { archiveInfo, passwordKey, passkey, recover, restore, signingKey, signFrame, answer, unlock, transform } from "./keys.mjs";
 
 let t, locale;
+window.tgvUpload = (uploader, send, status, clear) => upload(uploader, send, status, clear, t);
 
 function errorText(err) {
   if (err.name === "NotAllowedError") return t.denied;

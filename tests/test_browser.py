@@ -3,6 +3,7 @@ import secrets
 import time
 import zipfile
 from contextlib import closing
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -150,6 +151,197 @@ async def site(tmp_path, monkeypatch, unused_tcp_port_factory, language):
                 create(db, "0", "Prueba.txt", "data/sample", 4)
                 create(db, "0", "Carpeta")
             yield url, username, password
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language", ["es-ES"])
+async def test_resume_upload(site, tmp_path, monkeypatch):
+    monkeypatch.setattr("drive.files.BLOCK", 1024)
+    url, username, password = site
+    source = tmp_path / "reanudada.bin"
+    source.write_bytes(secrets.token_bytes(10 * 1024 + 1))
+    async with playwright.async_playwright() as pw:
+        browser = await pw.chromium.launch(channel="chrome")
+        page = await browser.new_page(locale="es-ES")
+        page.set_default_timeout(12000)
+        sent = []
+
+        def record(req):
+            if req.method == "POST" and "/file/upload/" in req.url:
+                sent.append(int(req.url.split("/")[-1]))
+
+        page.on("request", record)
+        await page.goto(url)
+        await page.fill("#username", username)
+        await page.press("#username", "Enter")
+        await page.fill("#password", password)
+        await page.press("#password", "Enter")
+
+        async def submit():
+            await page.get_by_text("Prueba.txt", exact=True).first.wait_for()
+            await page.get_by_role("button", name="Nuevo", exact=True).click()
+            async with page.expect_file_chooser() as picker:
+                await page.get_by_text("Subir archivos", exact=True).click()
+            await (await picker.value).set_files(source)
+
+        async with page.expect_response("**/file/upload/*/6") as last:
+            await submit()
+        assert (await (await last.value).json())["data"]["full"]
+        await page.reload()
+        root = tmp_path / "instance"
+        with closing(open_db(root)) as db:
+            remote = AsyncMock()
+            remote.send.side_effect = [(i, i + 100) for i in range(1, 9)]
+            gw = Gateway(root, db, remote)
+            while await upload_one(gw):
+                pass
+            await submit()
+            await page.get_by_text("Subido", exact=True).first.wait_for()
+            assert sent == list(range(11))
+            assert (
+                db.execute(
+                    "SELECT size FROM entries WHERE name='reanudada.bin'"
+                ).fetchone()[0]
+                == source.stat().st_size
+            )
+        await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["enhanced", "maximum"])
+async def test_resume_private_after_restart(
+    tmp_path, unused_tcp_port_factory, monkeypatch, mode
+):
+    port = browser_port(unused_tcp_port_factory)
+    url = f"http://127.0.0.1:{port}"
+    monkeypatch.setenv("TD_LISTEN", f"127.0.0.1:{port}")
+    password, phrase = secrets.token_hex(18), secrets.token_hex(18)
+    await setup(tmp_path, "user", password, url)
+    root = tmp_path / "instance"
+    source = tmp_path / "privado.bin"
+    marker = secrets.token_bytes(64)
+    source.write_bytes(marker + bytes(32 * 1024**2) + marker)
+    saved = tmp_path / "id_ed25519"
+    if mode == "maximum":
+        ssh_key(saved)
+    sent = []
+
+    def record(req):
+        if req.method == "POST" and "/file/upload/" in req.url:
+            sent.append(int(req.url.split("/")[-1]))
+
+    remote = AsyncMock()
+    remote.send.return_value = (21, 43)
+    async with playwright.async_playwright() as pw:
+        for restart in (False, True):
+            with closing(open_db(root)) as db:
+                async with running(root, db, remote) as (_, gw):
+                    if restart:
+                        assert await upload_one(gw)
+                        remote.download.return_value = remote.send.call_args.args[0]
+                        assert marker not in remote.download.return_value
+                    else:
+                        monkeypatch.setattr(
+                            gw,
+                            "queue_full",
+                            lambda db=db: bool(
+                                db.execute(
+                                    "SELECT 1 FROM td_parts WHERE local IS NOT NULL"
+                                ).fetchone()
+                            ),
+                        )
+                    browser = await pw.chromium.launch_persistent_context(
+                        tmp_path / "profile", channel="chrome", locale="es-ES"
+                    )
+                    try:
+                        page = browser.pages[0]
+                        page.set_default_timeout(20000)
+                        page.on("request", record)
+                        if restart:
+                            # Simula el paso de media hora en el cliente y en la renovación.
+                            now = time.time() + 1801
+                            monkeypatch.setattr(
+                                tgvault,
+                                "time",
+                                SimpleNamespace(
+                                    time=lambda now=now: now, monotonic=time.monotonic
+                                ),
+                            )
+                            await page.clock.set_fixed_time(now)
+                            async with page.expect_response(
+                                "**/session/token/refresh"
+                            ) as refreshed:
+                                await page.goto(url)
+                            assert (await (await refreshed.value).json())["code"] == 0
+                        else:
+                            await page.goto(url)
+                            await page.fill("#username", "user")
+                            await page.press("#username", "Enter")
+                            await page.fill("#password", password)
+                            await page.press("#password", "Enter")
+                        await page.get_by_text(
+                            "Mis archivos", exact=True
+                        ).first.wait_for()
+                        await page.evaluate(
+                            "()=>navigator.serviceWorker.ready.then(()=>true)"
+                        )
+                        await page.goto(url + "/settings?tab=preference")
+                        form = page.locator("#security-mode")
+                        await page.locator(f'[data-mode="{mode}"]').click()
+                        if mode == "maximum":
+                            await form.locator("[name=key]").set_input_files(saved)
+                        else:
+                            await form.locator("[name=pass]").fill(phrase)
+                            if not restart:
+                                await form.locator("[name=repeat]").fill(phrase)
+                        if restart:
+                            await form.locator("#open").click()
+                        else:
+                            await form.locator("[name=password]").fill(password)
+                            await form.locator("#activate").click()
+                        await playwright.expect(
+                            page.locator(".option.on")
+                        ).to_contain_text("Desbloqueado", timeout=12000)
+                        await page.get_by_text("Mis archivos", exact=True).first.click()
+                        await page.get_by_role(
+                            "button", name="Nuevo", exact=True
+                        ).click()
+                        async with page.expect_file_chooser() as picker:
+                            await page.get_by_text("Subir archivos", exact=True).click()
+                        async with page.expect_response(
+                            "**/file/upload/*/" + str(int(restart))
+                        ) as ack:
+                            await (await picker.value).set_files(source)
+                        response = await ack.value
+                        assert response.ok
+                        uid = urlsplit(response.url).path.split("/")[-2]
+                        assert gw.upload_status(uid)["complete" if restart else "full"]
+                        if restart:
+                            await page.get_by_text(
+                                "Subido", exact=True
+                            ).first.wait_for()
+                            await page.keyboard.press("Escape")
+                            await (
+                                page.locator("[data-rect-id]")
+                                .filter(has_text=source.name)
+                                .first.click(button="right")
+                            )
+                            async with page.expect_download() as downloaded:
+                                await page.get_by_text(
+                                    "Descargar", exact=True
+                                ).first.click()
+                            assert (
+                                await (await downloaded.value).path()
+                            ).read_bytes() == source.read_bytes()
+                        else:
+                            assert not db.execute("SELECT 1 FROM td_objects").fetchone()
+                            with db:
+                                db.execute("UPDATE td_uploads SET touched=0")
+                                db.execute("UPDATE td_sessions SET deadline=0")
+                            gw.clean()
+                    finally:
+                        await browser.close()
+    assert sent == [0, 1]
 
 
 @pytest.mark.asyncio

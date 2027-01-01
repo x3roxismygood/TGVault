@@ -83,6 +83,66 @@ test("worker decrypts cross-part ranges only while unlocked", async () => {
   assert.equal(await blocked.text(), "Desbloquea la clave");
 });
 
+test("resume verifies the selected file and sends only missing blocks", async () => {
+  const { upload } = await import("./upload.mjs");
+  const session = { chunk_size: 2, session_id: "id" };
+  const file = raw => Object.assign(new Blob([raw]), { lastModified: 1 });
+  let confirmed = 0, cached;
+  const sent = [];
+  const task = { file: file("abcdef"), session };
+  const uploader = {
+    task, cancelToken: { token: { throwIfRequested() {} } }, MAX_RETRIES: 0,
+    getProgressInfoItem: (loaded, size) => ({loaded, size}),
+    subscriber: { onProgress() {} },
+    updateLocalCache() {
+      assert.equal(task.chunkProgress.length, 1);
+      cached = structuredClone(task.session);
+    },
+  };
+  const send = async (id, {chunk, index}) => {
+    assert.equal(id, "id");
+    assert.equal(index, confirmed);
+    if (confirmed === 1 && sent.length === 1) {
+      sent.push("pause");
+      throw Error("offline");
+    }
+    sent.push(await chunk.text());
+    return {complete: ++confirmed === 3};
+  };
+  const run = () => upload(uploader, send, async () => ({ received: confirmed }), () => {}, { integrity: "mismatch" });
+  await assert.rejects(run(), /offline/);
+  task.session = cached;
+  task.file = file("axcdef");
+  await assert.rejects(run(), /mismatch/);
+  task.file = file("abcdef");
+  await run();
+  assert.deepEqual(sent, ["ab", "pause", "cd", "ef"]);
+});
+
+test("a lost HTTP response does not send an accepted frame twice", async () => {
+  const { upload } = await import("./upload.mjs");
+  const file = new Blob(["abcd"]);
+  const task = { file, session: { chunk_size: 2, session_id: "id" } };
+  const uploader = {
+    task, cancelToken: { token: { throwIfRequested() {} } }, MAX_RETRIES: 1,
+    getProgressInfoItem: (loaded, size) => ({loaded, size}),
+    subscriber: { onProgress() {} }, updateLocalCache() {},
+  };
+  const sent = [];
+  let received = 0;
+  const status = async () => received === 2 ? {complete: true} : { received };
+  const send = async (id, {index}) => {
+    sent.push(index);
+    if (index === received) {
+      received++;
+      throw Error("offline");
+    }
+    return status();
+  };
+  await upload(uploader, send, status, () => {}, {integrity: "mismatch"});
+  assert.deepEqual(sent, [0, 1]);
+});
+
 test("the worker reports delivered bytes, cancellation and truncated downloads", async () => {
   const url = "https://example.org/content/file";
   let id;

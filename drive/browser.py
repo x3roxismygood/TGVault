@@ -28,6 +28,35 @@ def asset_prefix(archive):
     return f"assets/tgvault-{digest.hexdigest()[:16]}/"
 
 
+def streaming_upload(content):
+    for anchor, replacement in (
+        (
+            b"class CM extends _a{async uploadChunk(t)",
+            (
+                b"class CM extends _a{constructor(...a){super(...a);this.upload=()=>window.tgvUpload(this,W5e,"
+                b"id=>lc.dispatch(Ee('/file/upload/'+id,{method:'GET',cancelToken:this.cancelToken.token},"
+                b"{...$e,bypassSnackbar:()=>true})),()=>g0(this.task,this.logger))}async uploadChunk(t)"
+            ),
+        ),
+        (
+            b'headers:{"Content-Type":"application/octet-stream",...i&&{"X-Expected-Entity-Length"',
+            b'headers:{"X-TGV-Stream":"1","Content-Type":"application/octet-stream",...i&&{"X-Expected-Entity-Length"',
+        ),
+        (
+            b"o&&o.session&&o.session.expires<",
+            b"o&&o.session&&!o.session.prefix&&o.session.expires<",
+        ),
+        (
+            b"(!(t instanceof pr&&t.Retryable())||!X5e.includes(this.task.policy.type))",
+            b"!this.task.session?.prefix&&(!(t instanceof pr&&t.Retryable())||!X5e.includes(this.task.policy.type))",
+        ),
+    ):
+        if content.count(anchor) != 1:
+            raise ValueError(f"Ha cambiado la subida por bloques: {anchor!r}")
+        content = content.replace(anchor, replacement)
+    return content
+
+
 def file_details(content):
     dates = (
         b'l.jsx(Hr,{title:t("application:fileManager.createdAt"),content:l.jsx(gs,{variant:"body2",datetime:e.created_at})}),'
@@ -124,7 +153,7 @@ def read_asset(assets, name, prefix):
     if name.endswith((".js", ".mjs")):
         if name.startswith("assets/index-"):
             if b"application:fileManager.basicInfo" in content:
-                content = file_details(content)
+                content = streaming_upload(file_details(content))
             # El cliente guarda los idiomas en local durante siete días.
             content = (
                 content.replace(b"backends:[d3,a3]", b"backends:[a3]")
