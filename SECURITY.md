@@ -1,30 +1,57 @@
 # Seguridad
 
-## Comunicar un problema
+## Cómo avisar de un fallo
 
-Usa [el canal privado de seguridad](https://github.com/x3roxismygood/TGVault/security/advisories/new) si está habilitado. Si no está disponible, pide al propietario que lo active sin publicar detalles técnicos del problema.
+Usa el [canal privado de seguridad](https://github.com/x3roxismygood/TGVault/security/advisories/new).
 
-Indica la versión o el commit, la plataforma, el efecto observado y los pasos mínimos con datos ficticios. Omite las claves, códigos, cookies, enlaces de descarga, archivos de sesión, bases de datos, capturas con datos personales y registros completos.
+Di qué versión o commit usas, en qué sistema, qué ocurre y cómo reproducirlo con datos inventados. No envíes claves, códigos, cookies, enlaces de descarga, sesiones, bases de datos, registros completos ni capturas con datos personales.
 
-## Alcance
+Mientras no haya una versión publicada, solo se mantiene la rama `main`.
 
-La rama `main` es la referencia de mantenimiento hasta la primera versión publicada. TGVault es para una única cuenta. Usa HTTPS fuera del equipo local y limita el acceso a la instancia.
+## Qué protege cada modo
 
-- Mantén `TD_HOME` y sus copias fuera del directorio público. En Windows comprueba las ACL de los archivos y carpetas existentes. En sistemas POSIX limita el acceso al usuario del servicio.
-- Solo configura `TD_TRUSTED_PROXIES` si controlas el proxy inmediato y este establece la dirección del cliente. El servidor utiliza la última IP de `X-Forwarded-For`.
-- En Estándar el servidor, la cola y Telegram reciben archivos legibles. La copia de la base de datos en Telegram también es legible. Restaura solo copias de confianza. Para lecturas parciales puede conservar uno en memoria hasta 15 segundos. Los bloques de Aumentada y Máxima siguen cifrados en el servidor.
-- La protección del navegador requiere confiar en el código recibido y en el dispositivo. El servidor ve nombres, tamaños y carpetas. Verifica permisos, firmas y longitudes, pero solo el navegador puede validar las etiquetas de cifrado. Un cliente modificado que posea la clave puede enviar contenido arbitrario firmado.
-- En Aumentada y Máxima, el servidor sella la copia remota para una clave X-Wing. La copia no garantiza que Telegram entregue la versión más reciente. Los formatos nuevos no han pasado una auditoría independiente.
-- SQLCipher protege la base local en reposo con una clave aleatoria de 256 bits. TGVault necesita abrirla sin intervención para sincronizar. Un proceso con los permisos del servicio puede leer el catálogo. En Windows, DPAPI protege la clave bajo la cuenta del servicio. En Linux y macOS, restringe el acceso a `TD_KEY_DIR/host.key` y guárdala separada de `TD_HOME`. Sigue las instrucciones de [copia completa](README.md#copia-completa).
-- El cifrado de `tgvault.db` no abarca la sesión de Telegram, las bases originales de T-Drive, las copias anteriores ni los restos que pueda conservar el disco. Protege también esos archivos y el volumen del servidor.
-- En Aumentada, el navegador usa Argon2id y deriva claves separadas para los archivos y la copia de la base de datos. Elige una contraseña larga y única. En Máxima, la clave se deriva de la identidad OpenSSH dedicada o de la extensión PRF de la llave de acceso. Si pierdes la llave o el acceso al dominio original, podrías perder el acceso a los archivos. `privacy-reset` no permite descifrarlos.
-- Si se expone una sesión, revócala desde los dispositivos de Telegram. Detén el servicio, protege el directorio y revisa el acceso web con `web-setup`. Conserva las claves de las instalaciones antiguas mientras existan bloques que dependan de ellas.
+En Estándar, el servidor, la cola y Telegram ven tus archivos tal cual, y la copia de la base de datos también es legible. Restaura solo copias en las que confíes.
+
+En Aumentada y Máxima, los archivos se cifran en el navegador. Aun así:
+
+- El servidor ve nombres, tamaños y carpetas.
+- Tienes que fiarte del código que recibe el navegador y de tu equipo.
+- El servidor comprueba permisos, firmas y longitudes, pero solo el navegador puede verificar el cifrado. Un cliente modificado que tenga la clave puede enviar cualquier contenido firmado.
+- La copia remota se sella para una clave X-Wing. No hay garantía de que Telegram entregue la versión más reciente.
+- Estos formatos no han pasado una auditoría independiente.
+
+En Aumentada, las claves se derivan de tu contraseña con Argon2id, así que elige una larga y que no uses en otro sitio. En Máxima salen de tu clave OpenSSH o de la extensión PRF de la llave de acceso. Si pierdes la llave, o el dominio donde la registraste, puedes perder los archivos. `privacy-reset` no los descifra.
+
+## Base de datos local
+
+En los modos cifrados, SQLCipher protege `tgvault.db` con una clave aleatoria de 256 bits. TGVault la abre sin preguntarte, así que cualquier proceso con los permisos del servicio puede leer el catálogo.
+
+- En Windows, DPAPI protege la clave bajo la cuenta del servicio.
+- En Linux y macOS, limita el acceso a `TD_KEY_DIR/host.key` y guárdala aparte de `TD_HOME`.
+
+Este cifrado no cubre la sesión de Telegram, las bases originales de T-Drive, las copias antiguas ni los restos que queden en disco. Protégelos también. Sobre las copias, mira [copia completa](README.md#copia-completa).
+
+## Recomendaciones para el servidor
+
+- Usa HTTPS en cuanto accedas desde otro equipo y limita quién puede llegar a la instancia.
+- Deja `TD_HOME` y sus copias fuera de cualquier carpeta pública. Revisa los permisos, sobre todo en Windows.
+- Configura `TD_TRUSTED_PROXIES` solo si controlas el proxy y este fija la IP del cliente. Se usa la última IP de `X-Forwarded-For`.
+- En lecturas parciales de archivos sin cifrar, el servidor puede mantener un bloque en memoria hasta 15 segundos.
+
+Si crees que alguien ha accedido a tu sesión, ciérrala desde los dispositivos de Telegram, detén el servicio, protege la carpeta de datos y cambia el acceso web con `web-setup`.
 
 ## HTTPS y proxy
 
-TGVault escucha por HTTP detrás del proxy. Para acceso remoto, configura `TD_SITE` con el origen HTTPS exacto y restringe `TD_LISTEN` a la interfaz interna. No permitas acceso directo al puerto del servicio. Configura `TD_TRUSTED_PROXIES` con la IP del proxy inmediato. Este debe rechazar nombres ajenos, conservar `Host` y `Origin` y sobrescribir las cabeceras reenviadas. En HTTPS se envía HSTS durante un año. Solo las conexiones directas por bucle local están exentas de HTTPS para el cifrado del navegador.
+TGVault sirve HTTP y espera tener delante un proxy. Para acceso remoto:
 
-En un servidor [nginx](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve) con certificado válido y [OpenSSL 3.5 o superior](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/), estas directivas del bloque HTTPS exigen intercambio híbrido. Los clientes sin soporte no podrán conectarse.
+1. Pon en `TD_SITE` la dirección HTTPS exacta.
+2. Haz que `TD_LISTEN` escuche solo en la interfaz interna, sin acceso directo al puerto.
+3. Indica en `TD_TRUSTED_PROXIES` la IP del proxy.
+4. El proxy debe rechazar otros nombres de host, conservar `Host` y `Origin` y sobrescribir las cabeceras reenviadas.
+
+Con HTTPS se envía HSTS durante un año. Solo las conexiones locales pueden cifrar en el navegador sin HTTPS.
+
+Si quieres exigir intercambio de claves híbrido en TLS, con [nginx](https://nginx.org/en/docs/http/ngx_http_ssl_module.html#ssl_ecdh_curve) y [OpenSSL 3.5 o superior](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/) puedes usar esto. Los clientes que no lo admitan no podrán conectarse.
 
 ```nginx
 ssl_protocols TLSv1.3;
@@ -39,8 +66,14 @@ location / {
 }
 ```
 
-Comprueba la configuración con `nginx -t` y el grupo negociado con `openssl s_client -connect drive.ejemplo.org:443 -servername drive.ejemplo.org -tls1_3 -groups X25519MLKEM768`. TGVault comprueba el origen HTTPS, pero solo el proxy conoce el grupo TLS negociado.
+Comprueba la sintaxis con `nginx -t` y el grupo negociado con:
 
-## Actualización
+```sh
+openssl s_client -connect drive.ejemplo.org:443 -servername drive.ejemplo.org -tls1_3 -groups X25519MLKEM768
+```
 
-Antes de actualizar, detén el servicio y conserva una copia protegida de todo `TD_HOME`. Para volver a una versión anterior, restaura esa copia completa. Una versión antigua no conoce los nuevos formatos. La copia de Telegram excluye sesiones, contraseñas, semillas TOTP y códigos de recuperación. Configura de nuevo el segundo factor en la instalación restaurada. Los códigos de recuperación de la cuenta no sustituyen las claves de archivo.
+## Antes de actualizar
+
+Detén el servicio y guarda una copia protegida de todo `TD_HOME`. Para volver atrás tendrás que restaurarla, porque las versiones antiguas no entienden los formatos nuevos.
+
+La copia de Telegram no incluye sesiones, contraseñas ni la verificación en dos pasos, así que tendrás que activarla otra vez. Los códigos de recuperación de la cuenta no sirven para descifrar archivos.
