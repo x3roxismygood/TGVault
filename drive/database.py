@@ -86,10 +86,6 @@ def connect(path, *, readonly=False, timeout=10):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
-        if not readonly:
-            db.execute("""CREATE TEMP TABLE td_rekey (
-                token TEXT, num INTEGER, size INTEGER, digest TEXT, local TEXT, touched INTEGER,
-                PRIMARY KEY(token,num))""")
         db.row_factory = driver.Row
         return db
     except sqlcipher3.DatabaseError as exc:
@@ -139,7 +135,8 @@ class Database:
                     "ATTACH DATABASE ? AS encrypted KEY ?", (str(target), key)
                 )
                 source.execute("SELECT sqlcipher_export('encrypted')").fetchall()
-                source.execute("PRAGMA encrypted.user_version=1")
+                version = source.execute("PRAGMA user_version").fetchone()[0]
+                source.execute(f"PRAGMA encrypted.user_version={version}")
                 source.execute("DETACH DATABASE encrypted")
             with closing(sqlcipher3.connect(str(target))) as check:
                 check.set_key(key.encode())

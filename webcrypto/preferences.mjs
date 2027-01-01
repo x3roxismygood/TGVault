@@ -718,7 +718,7 @@ async function migrate(next, out) {
         const res = await fetch("/api/ui/privacy/block", { method:"POST", headers, body,
           cache:"no-store", redirect:"error" });
         if (res.status === 401) throw Error(t.resume);
-        if (!res.ok) throw Error(t.failedMigration);
+        if (!res.ok && !(body && res.status === 503 && res.headers.has("Retry-After"))) throw Error(t.failedMigration);
         return res;
       };
       const frame = await (await send()).arrayBuffer();
@@ -729,7 +729,8 @@ async function migrate(next, out) {
       new Uint8Array(check).fill(0);
       if (revision !== epoch) throw Error(t.locked);
       headers["X-TGV-Signature"] = signFrame(signing, token, i, sealed);
-      await send(sealed);
+      while ((await send(sealed)).status === 503)
+        await new Promise(resolve => setTimeout(resolve, 5000));
     }
   }
   return plan.id;

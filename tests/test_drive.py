@@ -9,7 +9,9 @@ from telethon import errors
 
 from drive.catalog import (
     OLD_TABLES,
+    OUTBOX_SCHEMA,
     SCHEMA,
+    UPLOAD_SCHEMA,
     configure,
     create,
     import_tree,
@@ -26,7 +28,7 @@ from drive.telegram import Telegram, authenticate, bind, upload_one
 def db(tmp_path):
     con = sqlite3.connect(tmp_path / "td.db")
     con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
+    con.executescript(SCHEMA + UPLOAD_SCHEMA + OUTBOX_SCHEMA)
     con.execute("PRAGMA foreign_keys=ON")
     yield con
     con.close()
@@ -160,7 +162,10 @@ async def test_multipart_restart_and_corruption(db, tmp_path):
     assert not any(gw.spool.iterdir())
     assert b"".join([x async for x in gw.chunks(key, 0, 10)]) == b"helloworld"
     assert sorted(stored.values()) == [b"hello", b"world"]
-    stored[1] = stored[2]
+    first = db.execute(
+        "SELECT message FROM td_parts WHERE key=? AND num=1", (key,)
+    ).fetchone()[0]
+    stored[first] = b"wrong"
     with pytest.raises(ValueError, match="Bloque dañado"):
         await anext(gw.chunks(key, 0, 5))
     gw.retire(key)

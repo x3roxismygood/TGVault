@@ -598,7 +598,7 @@ async def upload_one(gw):
     if int(meta(db, "wait_until", 0)) > time.time():
         return False
     part = db.execute("""SELECT * FROM td_parts WHERE local IS NOT NULL AND retry<=unixepoch()
-                          ORDER BY rowid LIMIT 1""").fetchone()
+                          ORDER BY retry LIMIT 1""").fetchone()
     if not part:
         return False
     path = gw.spool / part["local"]
@@ -693,6 +693,7 @@ async def worker(gw):
     last = -1
     retry = 0
     while gw.remote.client.is_connected():
+        gw.queued.clear()
         sent = await upload_one(gw)
         if (
             not sent
@@ -720,4 +721,8 @@ async def worker(gw):
             else:
                 last = changes
                 retry = time.monotonic() + 30
-        await asyncio.sleep(2 if sent else 1)
+        if not sent:
+            try:
+                await asyncio.wait_for(gw.queued.wait(), 1)
+            except TimeoutError:
+                pass

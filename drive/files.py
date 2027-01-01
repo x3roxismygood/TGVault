@@ -25,7 +25,7 @@ from .catalog import (
     unique,
 )
 from .database import INTEGRITY_ERRORS
-from .gateway import sha
+from .gateway import DamagedPart, sha
 from .privacy import CONTEXT, context
 from .privacy import overhead as frame_size
 
@@ -40,7 +40,7 @@ POLICY = {
     "id": "telegram",
     "type": "local",
     "name": "Telegram",
-    "max_size": BLOCK * 10000,
+    "max_size": 0,
     "chunk_concurrency": 1,
 }
 EXTS = {
@@ -342,8 +342,9 @@ UPLOAD_IDLE = 300
 
 
 def create_session(db, body, recipient="", *, client=None, receiving=()):
-    size = int(body["size"])
-    if not 0 <= size <= POLICY["max_size"]:
+    size = body["size"]
+    # File.size y los desplazamientos de Blob.slice son Number en el navegador.
+    if type(size) is not int or not 0 <= size <= 2**53 - 1:
         raise ValueError("Tamaño fuera de límites")
     with db:
         parent, name = resolve(db, body["uri"], parent=True, create_dirs=True)
@@ -376,7 +377,6 @@ def create_session(db, body, recipient="", *, client=None, receiving=()):
                     "Ya hay una subida activa con ese nombre. Reanúdala o espera cinco minutos de inactividad."
                 )
             else:
-                db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
                 db.execute("DELETE FROM td_uploads WHERE id=?", (uid,))
         if not resume:
             uid = (
@@ -403,7 +403,15 @@ def create_session(db, body, recipient="", *, client=None, receiving=()):
     }
 
 
+def part_length(size, index):
+    if type(index) is not int or not 0 <= index < max(1, (size + BLOCK - 1) // BLOCK):
+        raise ValueError("Número de bloque incorrecto")
+    return min(BLOCK, size - index * BLOCK)
+
+
 async def upload(gw, uid, index, body, sealed=False):
+    if type(index) is not int or not 0 <= index < 2**53:
+        raise ValueError("Número de bloque incorrecto")
     db = gw.db
     row = db.execute(
         "SELECT * FROM td_uploads u JOIN td_pending p ON p.upload=u.id WHERE u.id=?",
@@ -434,18 +442,13 @@ async def upload(gw, uid, index, body, sealed=False):
         raise ValueError("El modo de seguridad ha cambiado")
     overhead = frame_size(uid) if private else 0
     count = max(1, (size + BLOCK - 1) // BLOCK)
-    if (
-        not 0 <= index < count
-        or len(body) != min(BLOCK, size - index * BLOCK) + overhead
-    ):
+    if len(body) != part_length(size, index) + overhead:
         raise ValueError("Tamaño o número de bloque incorrecto")
     await gw.put(row["key"], uid, index + 1, body)
-    if (
-        db.execute("SELECT count(*) FROM td_staging WHERE upload=?", (uid,)).fetchone()[
-            0
-        ]
-        == count
-    ):
+    progress = db.execute(
+        "SELECT received FROM td_progress WHERE key=?", (row["key"],)
+    ).fetchone()
+    if progress and progress[0] == count:
         try:
             with db:
                 if not live_folder(db, row["parent"]):
@@ -460,6 +463,13 @@ async def upload(gw, uid, index, body, sealed=False):
                     "INSERT INTO td_receipts VALUES(?,?,?,unixepoch()+86400)",
                     (uid, row["key"], index + 1),
                 )
+        except DamagedPart as exc:
+            with db:
+                db.execute(
+                    "UPDATE td_parts SET error='Corrupt' WHERE key=? AND num=?",
+                    (row["key"], exc.num),
+                )
+            raise
         except (ValueError, *INTEGRITY_ERRORS):
             with db:
                 gw.abort(row["key"], uid)

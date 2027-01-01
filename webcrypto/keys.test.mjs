@@ -88,3 +88,46 @@ test("la llave exige PRF y comprueba la misma credencial después del registro",
   provider.get = async () => ({rawId, getClientExtensionResults: () => ({prf:{}})});
   await assert.rejects(passkey(true, provider), /PRF/);
 });
+
+test("large positions and final short frames in both formats", async () => {
+  const { enhanced } = await import("./keys.mjs");
+  const instance = "f".repeat(32);
+  const ssh = await unlock(getKeys(crypto.getRandomValues(new Uint8Array(32))).privateKey, "");
+  for (const [version, pair] of [["v1", ssh], ["v2", await enhanced(instance)]]) {
+    for (const index of [9998, 9999, 10000, 149011, 2980232, 2 ** 28 - 1]) {
+      const size = index * 32 * 1024 ** 2 + 1;
+      const context = [version, size, pair.id, instance].join(".");
+      const seal = () => transform(pair, "seal", context, index, Uint8Array.of(42).buffer);
+      const frame = await seal();
+      assert.notDeepEqual(await seal(), frame);
+      assert.deepEqual(await transform(pair, "open", context, index, frame), Uint8Array.of(42).buffer);
+      await assert.rejects(transform(pair, "open", context, index - 1, frame));
+      await assert.rejects(transform(pair, "open", context, 2 ** 53, frame));
+      await assert.rejects(transform(pair, "open", context, index, frame.slice(0, -1)));
+    }
+  }
+});
+
+test("SHA-256 after complete transfers at the block boundary", async () => {
+  const { createHash } = await import("node:crypto");
+  const { enhanced } = await import("./keys.mjs");
+  const ssh = await unlock(getKeys(crypto.getRandomValues(new Uint8Array(32))).privateKey, "");
+  const block = 32 * 1024 ** 2;
+  for (const [version, pair] of [["standard", null], ["v1", ssh], ["v2", await enhanced("c".repeat(32))]]) {
+    for (const size of [0, 1, block - 1, block, block + 1]) {
+      const expected = createHash("sha256"), restored = createHash("sha256");
+      const context = [version, size, pair?.id, "d".repeat(32)].join(".");
+      for (let i = 0; i < Math.max(1, Math.ceil(size / block)); i++) {
+        const part = new Uint8Array(Math.min(block, size - i * block)).fill(i + 1);
+        expected.update(part);
+        if (pair) {
+          const frame = await transform(pair, "seal", context, i, part.buffer);
+          restored.update(new Uint8Array(await transform(pair, "open", context, i, frame)));
+        } else {
+          restored.update(part);
+        }
+      }
+      assert.equal(restored.digest("hex"), expected.digest("hex"));
+    }
+  }
+});

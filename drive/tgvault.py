@@ -859,8 +859,18 @@ class UI:
             if req.method == "DELETE":
                 progress.cancel()
             return progress.status()
+        if op.startswith("GET file/upload/"):
+            uid = op.split("/")[-1]
+            with db:
+                db.execute(
+                    "UPDATE td_uploads SET touched=unixepoch() WHERE id=? AND touched<unixepoch()-60",
+                    (uid,),
+                )
+            return self.gw.upload_progress(uid)
         if op.startswith("POST file/upload/"):
             _, _, uid, index = op.split("/")
+            if not index.isascii() or not index.isdecimal() or len(index) > 16:
+                raise web.HTTPBadRequest()
             with self.gw.receiving_block(uid):
                 async with self.gw.slots:
                     if meta(db, "recipient") and (
@@ -868,16 +878,23 @@ class UI:
                         or not req.headers.get("X-TGV-Signature")
                     ):
                         raise web.HTTPForbidden()
+                    stream = req.headers.get("X-TGV-Stream") == "1"
                     body = await req.read()
                     if meta(db, "recipient"):
                         self.privacy.check_frame(req, sid, uid, int(index), body)
-                    return await upload(
-                        self.gw,
-                        uid,
-                        int(index),
-                        body,
-                        req.headers.get("X-TGV-Sealed") == "1",
-                    )
+                    try:
+                        await upload(
+                            self.gw,
+                            uid,
+                            int(index),
+                            body,
+                            req.headers.get("X-TGV-Sealed") == "1",
+                        )
+                    except web.HTTPServiceUnavailable:
+                        if stream:
+                            return {"wait": True}
+                        raise
+                    return self.gw.upload_progress(uid) if stream else None
         if op == "PUT file/content":
             item = resolve(db, req.query["uri"])
             async with self.gw.slots:

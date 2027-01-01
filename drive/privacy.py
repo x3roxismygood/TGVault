@@ -1,6 +1,5 @@
 """Wire format for opaque blocks sealed by the browser. No client keys here."""
 
-import asyncio
 import hmac
 import json
 import re
@@ -17,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
 from .catalog import BLOCK, meta, set_meta
-from .gateway import sha, write_block
+from .gateway import sha
 from .network import NETWORK
 
 # X-Wing ciphertext, AES-GCM IV and tag. One complete frame per upload part.
@@ -324,7 +323,9 @@ class Preferences:
             if (
                 gw.editing
                 or gw.receiving
-                or db.execute("SELECT 1 FROM td_uploads LIMIT 1").fetchone()
+                or db.execute(
+                    "SELECT 1 FROM td_uploads WHERE id NOT IN (SELECT upload FROM td_rotation) LIMIT 1"
+                ).fetchone()
             ):
                 raise web.HTTPConflict()
             if mode in ("enhanced", "maximum"):
@@ -339,6 +340,9 @@ class Preferences:
                     set_meta(db, "export_locked", 1)
                 if proof["migration"]:
                     self.commit_migration(gw, sid, proof)
+                db.execute(
+                    "DELETE FROM td_uploads WHERE id IN (SELECT upload FROM td_rotation)"
+                )
                 set_meta(db, "key_method", method)
                 set_meta(db, "mode", mode)
                 set_meta(db, "recipient", sha(public) if public else "")
@@ -382,21 +386,35 @@ class Preferences:
         if plan and plan.target == target and plan.sources() == sources:
             plan.signer = signer
         else:
-            if plan:
-                with self.db:
-                    self.db.executemany(
-                        "DELETE FROM temp.td_rekey WHERE token=?",
-                        [(t,) for t in plan.files],
-                    )
             plan = Migration(secrets.token_hex(16), signer, target, {})
-            for key, old in sources.items():
-                size = int(old.split(".")[1])
-                plan.files[context(size, target)] = (key, old, size)
+            with self.db:
+                self.db.execute(
+                    """DELETE FROM td_uploads WHERE id IN (
+                    SELECT upload FROM td_rotation WHERE source NOT IN (SELECT key FROM td_private)
+                    OR upload NOT LIKE ?)""",
+                    (f"v1.%.{target}.%",),
+                )
+                for key, old in sources.items():
+                    size = int(old.split(".")[1])
+                    row = self.db.execute(
+                        "SELECT upload FROM td_rotation WHERE source=?", (key,)
+                    ).fetchone()
+                    if row:
+                        token = row[0]
+                    else:
+                        token = context(size, target)
+                        self.db.execute(
+                            "INSERT INTO td_uploads VALUES(?,?,unixepoch())",
+                            (token, "data/" + uuid.uuid4().hex),
+                        )
+                        self.db.execute(
+                            "INSERT INTO td_rotation VALUES(?,?)", (key, token)
+                        )
+                    plan.files[token] = (key, old, size)
             self.migrations[sid] = plan
         staged = dict(
-            self.db.execute(
-                "SELECT token, CASE WHEN max(num)=count(*) THEN count(*) ELSE 0 END FROM temp.td_rekey GROUP BY token"
-            )
+            self.db.execute("""SELECT id,received FROM td_rotation r
+            JOIN td_uploads u ON r.upload=u.id JOIN td_progress p ON p.key=u.key""")
         )
         return {
             "id": plan.id,
@@ -440,19 +458,16 @@ class Preferences:
             if len(body) != expected:
                 raise web.HTTPBadRequest()
             self.check_frame(req, sid, token, index, body)
-            local = uuid.uuid4().hex
-            try:
-                await asyncio.to_thread(write_block, gw.spool / local, body)
-            except OSError:
-                raise web.HTTPInsufficientStorage() from None
             self.require_access(req)
-            if self.migrations.get(sid) is not plan:
+            row = self.db.execute(
+                "SELECT key FROM td_uploads WHERE id=?", (token,)
+            ).fetchone()
+            if not row or self.migrations.get(sid) is not plan:
                 raise web.HTTPConflict()
-            with self.db:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO temp.td_rekey VALUES(?,?,?,?,?,unixepoch())",
-                    (token, index + 1, len(body), sha(body), local),
-                )
+            received = gw.upload_status(token)["received"]
+            if index > received:
+                raise web.HTTPConflict()
+            await gw.put(row[0], token, index + 1, body)
             # Una migración larga mantiene el permiso mientras la sesión web siga vigente.
             response = web.json_response({})
             access, until = self.grants[req.cookies["tgv_preference"]]
@@ -474,23 +489,18 @@ class Preferences:
         if self.sources() != plan.sources():
             raise web.HTTPConflict()
         for token, (key, _, size) in plan.files.items():
-            parts = self.db.execute(
-                "SELECT * FROM temp.td_rekey WHERE token=? ORDER BY num", (token,)
-            ).fetchall()
+            row = self.db.execute(
+                """SELECT u.key,p.received FROM td_uploads u
+                JOIN td_progress p USING(key) WHERE id=?""",
+                (token,),
+            ).fetchone()
             count = max(1, (size + BLOCK - 1) // BLOCK)
-            if len(parts) != count or any(
-                p["num"] != i + 1
-                or p["size"] != min(BLOCK, size - i * BLOCK) + OVERHEAD
-                or not (gw.spool / p["local"]).is_file()
-                or (gw.spool / p["local"]).stat().st_size != p["size"]
-                for i, p in enumerate(parts)
-            ):
+            if not row or row[1] != count:
                 raise web.HTTPConflict()
-            new = "data/" + uuid.uuid4().hex
-            gw.publish(new, parts, sha("".join(p["digest"] for p in parts).encode()))
+            new = row[0]
+            gw.complete(new, token, size + count * OVERHEAD)
             self.db.execute("INSERT INTO td_private VALUES(?,?,?)", (new, token, size))
             self.db.execute("UPDATE entries SET source=? WHERE source=?", (new, key))
-            self.db.execute("DELETE FROM temp.td_rekey WHERE token=?", (token,))
             gw.retire(key)
 
     def check_frame(self, req, sid, token, index, body):

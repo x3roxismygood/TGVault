@@ -80,19 +80,74 @@ CREATE TABLE IF NOT EXISTS td_retired (
 """
 
 
+# La copia de Telegram conserva el esquema de la versión 1. La cola es local.
+UPLOAD_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE INDEX IF NOT EXISTS damaged ON td_parts(key,num) WHERE error='Corrupt';
+CREATE INDEX IF NOT EXISTS queued ON td_parts(retry) WHERE local IS NOT NULL;
+CREATE INDEX IF NOT EXISTS spool ON td_parts(local) WHERE local IS NOT NULL;
+CREATE INDEX IF NOT EXISTS messages ON td_parts(message) WHERE message IS NOT NULL;
+CREATE INDEX IF NOT EXISTS retired ON td_retired(removed);
+CREATE INDEX IF NOT EXISTS uploading ON td_uploads(key);
+CREATE INDEX IF NOT EXISTS receipts ON td_receipts(key);
+CREATE TABLE IF NOT EXISTS td_progress (
+ key TEXT PRIMARY KEY, received INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS td_rotation (
+ source TEXT PRIMARY KEY, upload TEXT UNIQUE REFERENCES td_uploads(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS td_discard (local TEXT PRIMARY KEY);
+INSERT INTO td_parts(key,num,size,digest,local)
+ SELECT u.key,s.num,s.size,s.digest,s.local FROM td_staging s JOIN td_uploads u ON u.id=s.upload;
+INSERT OR REPLACE INTO td_progress
+ SELECT u.key,count(*) FROM td_uploads u JOIN td_parts p USING(key) GROUP BY u.key;
+DELETE FROM td_staging;
+CREATE TRIGGER IF NOT EXISTS end_upload AFTER DELETE ON td_uploads
+BEGIN
+ DELETE FROM td_progress WHERE key=OLD.key;
+END;
+CREATE TRIGGER IF NOT EXISTS cancel_upload AFTER DELETE ON td_uploads
+WHEN NOT EXISTS (SELECT 1 FROM td_objects WHERE key=OLD.key)
+BEGIN
+ INSERT OR IGNORE INTO td_retired
+ SELECT message,document,unixepoch() FROM td_parts
+ WHERE key=OLD.key AND message IS NOT NULL;
+ INSERT OR IGNORE INTO td_discard
+ SELECT local FROM td_parts WHERE key=OLD.key AND local IS NOT NULL;
+ DELETE FROM td_parts WHERE key=OLD.key;
+END;
+PRAGMA user_version=2;
+COMMIT;
+"""
+
+
+OUTBOX_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS td_outbox (
+ local TEXT PRIMARY KEY, size INTEGER NOT NULL, digest TEXT NOT NULL, started INTEGER NOT NULL);
+PRAGMA user_version=3;
+COMMIT;
+"""
+
+
 def open_db(root):
     if not (root / DB_NAME).exists() and (root / OLD_DB).is_file():
         copy_index(root / OLD_DB, root, upgrade=True)
     db = Database(root / DB_NAME)
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version > 1:
+    if version > 3:
         db.close()
         raise ValueError(
             "Esta base de datos necesita una versión más reciente de TGVault"
         )
     db.executescript(SCHEMA)
-    if not version:
-        db.execute("PRAGMA user_version=1")
+    if version < 3:
+        try:
+            if version < 2:
+                db.executescript(UPLOAD_SCHEMA)
+            db.executescript(OUTBOX_SCHEMA)
+        except Exception:
+            db.rollback()
+            db.close()
+            raise
     if meta(db, "initialized") and not meta(db, "mode"):
         with db:
             migrate_formats(db)

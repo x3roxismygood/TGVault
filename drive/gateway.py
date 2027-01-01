@@ -72,6 +72,12 @@ def master_path(root, db):
     return root / (f"master.{generation}.key" if generation else "master.key")
 
 
+class DamagedPart(ValueError):
+    def __init__(self, num):
+        super().__init__("Bloque dañado")
+        self.num = num
+
+
 class Gateway:
     max_readers = 32
 
@@ -81,10 +87,12 @@ class Gateway:
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
         self.policy_lock = asyncio.Lock()
+        self.queued = asyncio.Event()
         self.editing = 0
         self.load_key()
         self.slots = asyncio.Semaphore(2)
         self.readers = 0
+        self.writing = 0
         self.receiving = Counter()
         self.read_slots = asyncio.Semaphore(2)
         self.direct = False
@@ -132,10 +140,65 @@ class Gateway:
             self.ahead = None
 
     def abort(self, key, uid):
-        if self.db.execute(
-            "DELETE FROM td_uploads WHERE id=? AND key=?", (uid, key)
-        ).rowcount:
-            self.db.execute("DELETE FROM td_staging WHERE upload=?", (uid,))
+        self.db.execute("DELETE FROM td_uploads WHERE id=? AND key=?", (uid, key))
+
+    def discard(self):
+        with self.db:
+            for (local,) in self.db.execute(
+                "SELECT local FROM td_discard LIMIT 64"
+            ).fetchall():
+                if re.fullmatch("[a-f0-9]{32}", local):
+                    try:
+                        (self.spool / local).unlink(missing_ok=True)
+                    except PermissionError:
+                        continue
+                self.db.execute("DELETE FROM td_discard WHERE local=?", (local,))
+
+    def queue_full(self):
+        remaining = 8 - self.writing
+        return remaining <= 0 or bool(
+            self.db.execute(
+                "SELECT 1 FROM td_parts WHERE local IS NOT NULL LIMIT 1 OFFSET ?",
+                (remaining - 1,),
+            ).fetchone()
+        )
+
+    def upload_progress(self, uid):
+        from .privacy import CONTEXT, overhead
+        from .transfers import upload_progress
+
+        return upload_progress(
+            self, uid, overhead(uid) if CONTEXT.fullmatch(uid) else 0
+        )
+
+    def upload_status(self, uid):
+        row = self.db.execute(
+            """SELECT u.key,p.received FROM td_uploads u
+            LEFT JOIN td_progress p USING(key) WHERE u.id=?""",
+            (uid,),
+        ).fetchone()
+        if not row:
+            if self.db.execute(
+                "SELECT 1 FROM td_receipts WHERE upload=? AND expires>unixepoch()",
+                (uid,),
+            ).fetchone():
+                return {"complete": True}
+            return {"expired": True}
+        count = row["received"] or 0
+        if count:
+            last = self.db.execute(
+                "SELECT max(num) FROM td_parts WHERE key=?", (row["key"],)
+            ).fetchone()[0]
+            if last != count:
+                count = 0
+        status = {"received": count, "full": self.queue_full()}
+        damaged = self.db.execute(
+            "SELECT num FROM td_parts WHERE key=? AND error='Corrupt' LIMIT 1",
+            (row["key"],),
+        ).fetchone()
+        if damaged:
+            status["repair"] = damaged[0] - 1
+        return status
 
     def retire(self, key, *, keep=False):
         if self.cached and next(iter(self.cached))[0] == key:
@@ -153,65 +216,118 @@ class Gateway:
                 WHERE key=? AND legacy=0 AND message IS NOT NULL""",
                 (key,),
             )
+        self.db.execute(
+            """INSERT OR IGNORE INTO td_discard
+           SELECT local FROM td_parts WHERE key=? AND local IS NOT NULL""",
+            (key,),
+        )
         self.db.execute("DELETE FROM td_parts WHERE key=?", (key,))
         self.db.execute("DELETE FROM td_objects WHERE key=?", (key,))
 
     async def put(self, key, uid, num, body):
+        self.discard()
+        if (
+            self.queue_full()
+            and not self.db.execute(
+                "SELECT 1 FROM td_parts WHERE key=? AND num=? AND local IS NOT NULL",
+                (key, num),
+            ).fetchone()
+        ):
+            raise web.HTTPServiceUnavailable(headers={"Retry-After": "5"})
         digest = sha(body)
         local = uuid.uuid4().hex
+        path = self.spool / local
+        self.writing += 1
         try:
-            await asyncio.to_thread(write_block, self.spool / local, body)
-        except OSError:
-            raise web.HTTPInsufficientStorage()
-        part = {
-            "num": num,
-            "size": len(body),
-            "digest": digest,
-            "local": local,
-            "etag": digest,
-        }
-        with self.db:
-            if uid:
-                if not self.db.execute(
-                    "UPDATE td_uploads SET touched=unixepoch() WHERE id=? AND key=?",
-                    (uid, key),
-                ).rowcount:
-                    raise web.HTTPNotFound()
+            await asyncio.to_thread(write_block, path, body)
+            with self.db:
+                if uid:
+                    if not self.db.execute(
+                        "UPDATE td_uploads SET touched=unixepoch() WHERE id=? AND key=?",
+                        (uid, key),
+                    ).rowcount:
+                        raise web.HTTPNotFound()
+                    old = self.db.execute(
+                        "SELECT * FROM td_parts WHERE key=? AND num=?", (key, num)
+                    ).fetchone()
+                    if not old:
+                        self.db.execute(
+                            """INSERT INTO td_progress VALUES(?,1)
+                        ON CONFLICT(key) DO UPDATE SET received=received+1""",
+                            (key,),
+                        )
+                    elif old["message"] is not None:
+                        if old["digest"] == digest:
+                            path.unlink()
+                            return web.Response(headers={"ETag": f'"{digest}"'})
+                        self.db.execute(
+                            "INSERT OR IGNORE INTO td_retired VALUES(?,?,unixepoch())",
+                            (old["message"], old["document"]),
+                        )
+                    elif old["local"]:
+                        self.db.execute(
+                            "INSERT OR IGNORE INTO td_discard VALUES(?)",
+                            (old["local"],),
+                        )
+                else:
+                    self.retire(key)
+                    self.record_object(key, len(body), digest)
                 self.db.execute(
-                    "INSERT OR REPLACE INTO td_staging VALUES(?,?,?,?,?,?)",
-                    (uid, num, len(body), digest, local, digest),
+                    "INSERT OR REPLACE INTO td_parts(key,num,size,digest,local) VALUES(?,?,?,?,?)",
+                    (key, num, len(body), digest, local),
                 )
-            else:
-                self.publish(key, [part], digest)
+        except OSError:
+            path.unlink(missing_ok=True)
+            raise web.HTTPInsufficientStorage()
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        finally:
+            self.writing -= 1
+        self.queued.set()
         return web.Response(headers={"ETag": f'"{digest}"'})
 
-    def publish(self, key, parts, etag):
-        self.retire(key)
+    def record_object(self, key, size, etag):
         self.db.execute(
-            "INSERT INTO td_objects VALUES(?,?,?,unixepoch())",
-            (key, sum(p["size"] for p in parts), etag),
+            "INSERT INTO td_objects VALUES(?,?,?,unixepoch())", (key, size, etag)
         )
         mode = meta(self.db, "mode", "standard")
         self.db.execute("INSERT INTO td_formats VALUES(?,?,NULL)", (key, mode))
-        self.db.executemany(
-            "INSERT INTO td_parts(key,num,size,digest,local) VALUES(?,?,?,?,?)",
-            [(key, p["num"], p["size"], p["digest"], p["local"]) for p in parts],
-        )
 
     def complete(self, key, uid, total):
-        parts = self.db.execute(
-            """SELECT s.* FROM td_staging s JOIN td_uploads u ON s.upload=u.id
-            WHERE u.key=? AND u.id=? ORDER BY s.num""",
-            (key, uid),
-        ).fetchall()
-        if (
-            not parts
-            or sum(p["size"] for p in parts) != total
-            or any(i != p["num"] for i, p in enumerate(parts, 1))
-        ):
+        if not self.db.execute(
+            "SELECT 1 FROM td_uploads WHERE key=? AND id=?", (key, uid)
+        ).fetchone():
             raise ValueError("Carga incompleta")
-        etag = sha("".join(p["digest"] for p in parts).encode())
-        self.publish(key, parts, etag)
+
+        etag = hashlib.sha256()
+        size = 0
+        expected = 0
+        parts = self.db.execute(
+            "SELECT num,size,digest,local,message,document FROM td_parts WHERE key=? ORDER BY num",
+            (key,),
+        )
+        for expected, part in enumerate(parts, 1):
+            if expected != part["num"]:
+                raise ValueError("Carga incompleta")
+            if part["local"]:
+                try:
+                    with (self.spool / part["local"]).open("rb") as f:
+                        if (
+                            os.fstat(f.fileno()).st_size != part["size"]
+                            or hashlib.file_digest(f, "sha256").hexdigest()
+                            != part["digest"]
+                        ):
+                            raise DamagedPart(expected)
+                except FileNotFoundError:
+                    raise DamagedPart(expected) from None
+            elif part["size"] and (part["message"] is None or part["document"] is None):
+                raise ValueError("Carga incompleta")
+            etag.update(part["digest"].encode())
+            size += part["size"]
+        if size != total or not expected:
+            raise ValueError("Carga incompleta")
+        self.record_object(key, size, etag.hexdigest())
         self.abort(key, uid)
 
     async def verify(self, part, payload):
@@ -566,23 +682,22 @@ class Gateway:
 
     def clean(self):
         with self.db:
-            self.db.execute("DELETE FROM temp.td_rekey WHERE touched<unixepoch()-86400")
             self.db.execute("DELETE FROM td_receipts WHERE expires<=unixepoch()")
             for u in self.db.execute(
-                "SELECT * FROM td_uploads WHERE touched < unixepoch()-86400"
+                """SELECT * FROM td_uploads WHERE touched < unixepoch()-86400
+                AND key NOT IN (SELECT key FROM td_progress)
+                AND id NOT IN (SELECT upload FROM td_rotation) LIMIT 256"""
             ).fetchall():
                 if u["id"] not in self.receiving:
                     self.abort(u["key"], u["id"])
-        keep = {
-            r[0]
-            for r in self.db.execute(
-                "SELECT local FROM td_staging UNION SELECT local FROM td_parts UNION SELECT local FROM temp.td_rekey"
-            )
-        }
-        for path in self.spool.iterdir():
-            if (
-                re.fullmatch("[a-f0-9]{32}", path.name)
-                and path.name not in keep
-                and path.stat().st_mtime < time.time() - 3600
-            ):
-                path.unlink(missing_ok=True)
+        self.discard()
+        with os.scandir(self.spool) as files:
+            for file in files:
+                if (
+                    re.fullmatch("[a-f0-9]{32}", file.name)
+                    and file.stat().st_mtime < time.time() - 3600
+                    and not self.db.execute(
+                        "SELECT 1 FROM td_parts WHERE local=?", (file.name,)
+                    ).fetchone()
+                ):
+                    (self.spool / file.name).unlink(missing_ok=True)

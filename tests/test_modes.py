@@ -331,12 +331,11 @@ async def test_migration_publishes_all_or_nothing(account):
             db.execute("SELECT count(*) FROM entries WHERE id=source").fetchone()[0]
             == 2
         )
-        (gw.spool / str(i)).write_bytes(bytes(OVERHEAD + 1))
-        with db:
-            db.execute(
-                "INSERT INTO temp.td_rekey VALUES(?,?,?,?,?,unixepoch())",
-                (item["next"], 1, OVERHEAD + 1, "a" * 64, str(i)),
-            )
+        token = item["next"]
+        key = db.execute("SELECT key FROM td_uploads WHERE id=?", (token,)).fetchone()[
+            0
+        ]
+        await gw.put(key, token, 1, bytes(OVERHEAD + 1))
     with db:
         prefs.commit_migration(gw, "sid", proof)
     assert db.execute("SELECT count(*) FROM entries WHERE id=source").fetchone()[0] == 0
