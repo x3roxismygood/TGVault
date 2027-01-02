@@ -1,5 +1,17 @@
 # Historial de cambios
 
+## Próxima versión
+
+- El panel de transferencias distingue los datos recibidos por el servidor, los confirmados por Telegram y los entregados al navegador. Muestra la velocidad, el tiempo restante y los errores.
+- Las subidas y las descargas pueden avanzar a la vez. Al saltar en un vídeo se cancelan las lecturas que ya no se necesitan y se reutilizan los bloques recientes.
+- Las descargas largas ya no mantienen abierto el evento del navegador que podía interrumpirlas a los cinco minutos.
+- El visor de PDF vuelve a abrir los documentos desde la pestaña desbloqueada.
+- Las subidas ya no se detienen en 10.000 bloques (312,5 GiB). Se mantienen los bloques de 32 MiB y los archivos existentes.
+- La cola envía y libera bloques durante la subida. Al reanudar, el navegador comprueba el archivo seleccionado antes de continuar.
+- Si se pierde la confirmación de un envío, TGVault comprueba si el bloque ya está en Mensajes guardados antes de repetirlo.
+- Las descargas parciales y los saltos en vídeos acceden directamente al bloque solicitado.
+- La base de datos se actualiza al arrancar. Las copias grandes se preparan y restauran en disco.
+
 ## v0.1.0 - 1 de Enero de 2027
 
 ### Novedades

@@ -55,7 +55,7 @@ TGVault es un explorador de archivos web que guarda el contenido en los *Mensaje
 - Tres modos de seguridad. En Estándar los archivos se guardan sin cifrar; en Aumentada y Máxima se cifran en tu navegador.
 - Verificación en dos pasos opcional.
 - Los envíos pendientes se reanudan si reinicias.
-- Subidas en bloques de 32 MiB, hasta 312,5 GiB por archivo según el diseño.
+- Subidas en bloques de 32 MiB, sin un máximo de bloques por archivo fijado por TGVault.
 - Funciona en Windows y con Docker, y la interfaz web ya viene incluida.
 
 No tiene usuarios múltiples, enlaces públicos, WebDAV ni descargas remotas.
@@ -70,7 +70,25 @@ flowchart LR
     D -->|API de Telegram| E[Mensajes guardados]
 ```
 
-Cuando una subida termina en el navegador, el archivo está en la cola de tu equipo, no necesariamente en Telegram. Con `status` puedes ver si ya se ha enviado todo.
+TGVault envía cada bloque a Mensajes guardados en cuanto puede. Cuando Telegram lo confirma, guarda la referencia y libera la copia local. Si se acumulan ocho bloques, el navegador espera a que se vacíe parte de la cola.
+
+Si Telegram pide una pausa durante el envío de un bloque grande, TGVault reduce el número de peticiones simultáneas. En pausas breves puede continuar sin repetir las partes ya aceptadas. Si tiene que reiniciar el envío, solo repite el bloque pendiente.
+
+El archivo aparece cuando TGVault ha recibido todas las partes. En **Transferencias** puedes ver cuánto ha recibido el servidor y cuánto ha confirmado Telegram. La subida termina cuando se confirma el último bloque. Antes de borrar el original, comprueba también la última copia de la base de datos en Preferencias.
+
+Puedes seguir navegando mientras se transfieren los archivos. Despliega los detalles para consultar la velocidad media y el tiempo transcurrido. El historial reciente se conserva en la pestaña.
+
+En las descargas, TGVault verifica cada bloque antes de entregarlo y prepara el siguiente mientras lees el anterior. La entrega al navegador no garantiza que el archivo se haya guardado en disco. Compruébalo en las descargas del navegador.
+
+### Reanudar una subida
+
+Si se pierde una respuesta, el navegador consulta qué bloques recibió el servidor. Si falta la confirmación de Telegram, TGVault busca el bloque en Mensajes guardados y comprueba su tamaño y su huella SHA-256 antes de reutilizarlo.
+
+Si cierras la pestaña, vuelve a entrar con el mismo navegador y perfil. Si corresponde, desbloquea el cifrado. Vuelve a seleccionar el archivo original en la misma carpeta de destino. El navegador comprueba el tamaño, la fecha de modificación y la huella SHA-256 de los bloques ya leídos. En archivos grandes esta comprobación puede tardar, pero evita volver a enviarlos.
+
+Conserva el almacenamiento del navegador y la carpeta de datos de TGVault, incluido el volumen de Docker. Si cancelas la subida se descarta el progreso y los bloques ya enviados quedan pendientes de purga. Iniciar una subida distinta con el mismo nombre tras cinco minutos de inactividad puede sustituir la anterior.
+
+El tamaño individual tiene que poder representarse exactamente en el navegador (hasta 2⁵³ − 1 bytes, algo menos de 8 PiB). También influyen el sistema de archivos, el espacio libre y las restricciones de Telegram. TGVault utiliza los mismos bloques en cuentas normales y Premium.
 
 ## Inicio rápido
 
@@ -79,7 +97,7 @@ Cuando una subida termina en el navegador, el archivo está en la cola de tu equ
 - Una cuenta de Telegram.
 - Un API ID y un API hash de [my.telegram.org](https://my.telegram.org) ([guía oficial](https://core.telegram.org/api/obtaining_api_id)).
 - Python 3.11 o posterior de 64 bits, o Docker con Compose.
-- Espacio libre en disco para la cola y las descargas. Cada descarga puede ocupar un temporal cifrado de unos 32 MiB.
+- Espacio libre para la base de datos, sus copias y la cola. Ocho bloques ocupan unos 256 MiB. Reserva margen para el cifrado, las escrituras simultáneas y los temporales de descarga (hasta unos 32 MiB por descarga).
 
 ### Descarga
 
