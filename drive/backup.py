@@ -528,6 +528,7 @@ def install_index(
                     set_meta(db, "index_message", msg.id)
                     set_meta(db, "index_time", int(date.timestamp()))
                 set_meta(db, "index_restore", digest)
+                db.execute("DELETE FROM td_meta WHERE name='index_dirty'")
                 set_meta(
                     db,
                     "index_digest",

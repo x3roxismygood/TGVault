@@ -28,6 +28,15 @@ from .catalog import DB_NAME, OLD_DB, meta, set_meta
 from .console import prompt
 from .database import DB_ERRORS
 from .gateway import sha
+from .indexes import (
+    DEFAULT,
+    compatible,
+    describe,
+    filename,
+    referenced_elsewhere,
+    remember,
+    unchanged,
+)
 from .integrity import Mismatch, Unavailable, compare, file_hashes
 from .transfers import current_download
 
@@ -127,20 +136,13 @@ async def recover_index(root, db, client, owner):
     messages = await client.get_messages(
         "me", search="TGVault", filter=types.InputMessagesFilterDocument, limit=None
     )
-    copies = [
-        msg
-        for msg in messages
-        if msg.chat_id == owner
-        and msg.document
-        and msg.file.name in BACKUP_NAMES
-        and index_marker(msg.raw_text)
-    ]
+    copies = [msg for msg in messages if compatible(msg, owner)]
     if not copies:
         return
     print("Bases de datos de TGVault en Mensajes guardados")
     for i, msg in enumerate(copies, 1):
         date = (msg.edit_date or msg.date).astimezone()
-        print(f"{i}. {date:%d/%m/%Y %H:%M} - mensaje {msg.id}")
+        print(f"{i}. {msg.file.name} - {date:%d/%m/%Y %H:%M} - mensaje {msg.id}")
     choice = 1
     if len(copies) > 1:
         answer = (
@@ -235,6 +237,7 @@ async def recover_index(root, db, client, owner):
             print(exc)
     try:
         install_index(root, db, plain, key, msg, digest, archive=archive, length=length)
+        remember(db, msg)
         if plain is archive or length:
             archive.unlink(missing_ok=True)
     except ValueError as exc:
@@ -248,7 +251,8 @@ async def recover_index(root, db, client, owner):
 
 @asynccontextmanager
 async def connect(root, db, action, qr=False):
-    config = root / "telegram.json"
+    shared = root.parent.parent / "instance" if root.parent.name == "catalogs" else root
+    config = shared / "telegram.json"
     if not config.exists():
         if action != "login":
             raise LoginRequired("Primero ejecuta login")
@@ -268,7 +272,7 @@ async def connect(root, db, action, qr=False):
         config.write_text(json.dumps({"api_id": api_id, "api_hash": api_hash}))
     credentials = json.loads(config.read_text())
     client = TelegramClient(
-        str(root / "telegram"),
+        str(shared / "telegram"),
         **credentials,
         device_model="TGVault",
         flood_sleep_threshold=0,
@@ -316,7 +320,11 @@ async def connect(root, db, action, qr=False):
             elif empty_index(db) and not meta(db, "restore_pending"):
                 await recover_index(root, db, client, me.id)
         bind(db, me.id)
-        yield Telegram(client, me.id, db)
+        remote = Telegram(client, me.id, db)
+        remote.premium = (
+            bool(me.premium) if getattr(me, "premium", None) is not None else None
+        )
+        yield remote
     except WAITS as exc:
         cooldown(db, exc)
         raise
@@ -503,9 +511,11 @@ class Telegram:
             marker = meta(self.db, "index_id")
             caption = "TGVault - " + marker
             message = meta(self.db, "index_message")
-            name = DB_NAME + ".tgv"
+            name = filename(meta(self.db, "index_name", DEFAULT))
             if message:
                 msg = await self.client.get_messages("me", ids=int(message))
+                if not msg or msg.id != int(message):
+                    raise TelegramInputError("No se encuentra la copia vinculada")
             else:
                 # Tras restaurar la base de datos o perder la respuesta del primer envío.
                 matches = await self.client.get_messages("me", search=marker, limit=2)
@@ -528,12 +538,29 @@ class Telegram:
                     msg.chat_id != self.owner
                     or index_marker(msg.raw_text) != marker
                     or not msg.document
-                    or msg.file.name not in BACKUP_NAMES
+                    or not compatible(msg, self.owner)
+                    or (
+                        meta(self.db, "index_document")
+                        and str(msg.document.id) != meta(self.db, "index_document")
+                    )
+                    or (
+                        meta(self.db, "index_remote_name")
+                        and msg.file.name != meta(self.db, "index_remote_name")
+                    )
                 ):
                     raise TelegramInputError(
                         "El mensaje de la base de datos ha cambiado"
                     )
                 restored = meta(self.db, "index_restore")
+                if not message and not restored:
+                    restored = meta(self.db, "index_sending")
+                if not restored and not meta(self.db, "index_document"):
+                    stamp = int(meta(self.db, "index_time", 0))
+                    date = getattr(msg, "edit_date", None) or getattr(msg, "date", None)
+                    if not message or (stamp and date and date.timestamp() > stamp):
+                        raise TelegramInputError(
+                            "Se necesita confirmar la copia de Telegram"
+                        )
                 if restored:
                     if msg.document.size < DISK_THRESHOLD:
                         current = sha(
@@ -552,20 +579,39 @@ class Telegram:
                         )
                     with self.db:
                         set_meta(self.db, "index_message", msg.id)
-                        self.db.execute(
-                            "DELETE FROM td_meta WHERE name='index_restore'"
-                        )
                     if meta(self.db, "index_sync", "1") != "1":
                         return
+                # La subida puede tardar. Comprueba de nuevo el documento justo antes de editarlo.
+                if getattr(type(self.client), "upload_file", None):
+                    record = describe(msg)
+                    file = await self.client.upload_file(
+                        file, file_name=name, file_size=size
+                    )
+                    await unchanged(self.client, self.owner, record)
                 saved = await self.client.edit_message(
                     "me", msg.id, text=caption, file=file, force_document=True
                 )
             else:
+                # Si se pierde la respuesta, solo se puede retomar el adjunto que enviamos.
+                digest = (
+                    await asyncio.to_thread(file_hash, payload)
+                    if isinstance(payload, Path)
+                    else sha(payload)
+                )
+                with self.db:
+                    set_meta(self.db, "index_sending", digest)
                 saved = await self.client.send_file(
                     "me", file, caption=caption, force_document=True, silent=True
                 )
             if not saved or not saved.document or saved.document.size != size:
                 raise OSError("Telegram no confirmó la base de datos")
+            if msg and msg.id != saved.id:
+                raise TelegramInputError("El mensaje de la copia ha cambiado")
+            with self.db:
+                set_meta(self.db, "index_remote_name", name)
+                set_meta(self.db, "index_size", size)
+                if isinstance(getattr(saved.document, "id", None), int):
+                    set_meta(self.db, "index_document", saved.document.id)
             return saved.id
 
     async def resolve(self, part):
@@ -846,6 +892,8 @@ class Telegram:
                         msg.chat_id != self.owner
                         or not msg.document
                         or msg.document.id != row["document"]
+                        or index_marker(getattr(msg, "raw_text", None))
+                        or referenced_elsewhere(self.db, msg.id)
                         or self.db.execute(
                             "SELECT 1 FROM td_parts WHERE message=?", (msg.id,)
                         ).fetchone()
@@ -965,12 +1013,24 @@ async def save_snapshot(gw):
     if not meta(db, "index_id"):
         with db:
             set_meta(db, "index_id", secrets.token_hex(16))
+    revision = meta(db, "index_dirty")
     with tempfile.TemporaryDirectory(dir=gw.spool.parent) as tmp:
-        target = Path(tmp) / (DB_NAME + ".tgv")
+        target = Path(tmp) / filename(meta(db, "index_name", DEFAULT))
         copy = await asyncio.to_thread(
             snapshot, gw.spool.parent, meta(db, "index_digest"), target
         )
         if not copy:
+            if (
+                revision
+                and not db.execute(
+                    "SELECT 1 FROM td_parts WHERE local IS NOT NULL LIMIT 1"
+                ).fetchone()
+            ):
+                with db:
+                    db.execute(
+                        "DELETE FROM td_meta WHERE name='index_dirty' AND value=?",
+                        (revision,),
+                    )
             return
         digest, payload = copy
         message = await gw.remote.save_index(payload)
@@ -981,7 +1041,10 @@ async def save_snapshot(gw):
             set_meta(db, "index_mode", meta(db, "mode", "standard"))
             set_meta(db, "index_time", int(time.time()))
             db.execute(
-                "DELETE FROM td_meta WHERE name IN ('index_restore','index_error')"
+                "DELETE FROM td_meta WHERE name='index_dirty' AND value=?", (revision,)
+            )
+            db.execute(
+                "DELETE FROM td_meta WHERE name IN ('index_restore','index_error','index_sending')"
             )
 
 
@@ -1009,6 +1072,15 @@ async def worker(gw):
                 last = gw.db.total_changes
                 retry = time.monotonic() + 60
             except (OSError, *DB_ERRORS, errors.RPCError, ValueError) as exc:
+                if not isinstance(exc, DB_ERRORS):
+                    with gw.db:
+                        set_meta(
+                            gw.db,
+                            "index_error",
+                            "offline"
+                            if isinstance(exc, (OSError, errors.RPCError))
+                            else "conflictDB",
+                        )
                 print(
                     f"Copia pendiente ({type(exc).__name__}). Se reintentará automáticamente.",
                     flush=True,

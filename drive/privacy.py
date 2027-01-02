@@ -171,7 +171,8 @@ class Preferences:
                 "index_sync": meta(self.db, "index_sync", "1") == "1",
                 "index_time": int(meta(self.db, "index_time", 0)),
                 "index_mode": meta(self.db, "index_mode", "standard"),
-                "pending_sync": not bool(meta(self.db, "index_digest")),
+                "pending_sync": bool(meta(self.db, "index_dirty"))
+                or not meta(self.db, "index_digest"),
                 "index_error": meta(self.db, "index_error", ""),
             },
             headers={"Cache-Control": "no-store"},

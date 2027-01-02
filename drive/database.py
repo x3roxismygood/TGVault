@@ -102,6 +102,21 @@ class Database:
         self.path = path
         self.db = connect(path)
         self.changes = 0
+        self.tracking = False
+
+    def track_index(self):
+        # Los disparadores son locales a la conexión y no forman parte de las copias.
+        for table in ("entries", "td_metadata", "td_trash", "td_meta"):
+            for operation in ("INSERT", "UPDATE", "DELETE"):
+                guard = ""
+                if table == "td_meta":
+                    row = "OLD" if operation == "DELETE" else "NEW"
+                    guard = f"WHEN {row}.name='pins'"
+                self.db.execute(f"""CREATE TEMP TRIGGER dirty_{table}_{operation}
+                    AFTER {operation} ON main.{table} {guard} BEGIN
+                    INSERT INTO td_meta VALUES('index_dirty',1)
+                    ON CONFLICT(name) DO UPDATE SET value=value+1; END""")
+        self.tracking = True
 
     def __getattr__(self, name):
         return getattr(self.db, name)
@@ -151,3 +166,5 @@ class Database:
                 target.replace(self.path)
             finally:
                 self.db = connect(self.path)
+                if self.tracking:
+                    self.track_index()

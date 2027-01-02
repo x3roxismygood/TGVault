@@ -163,6 +163,7 @@ def open_db(root):
     migrate_pins(db)
     if meta(db, "mode") in ("enhanced", "maximum"):
         db.encrypt()
+    db.track_index()
     return db
 
 
