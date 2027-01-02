@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .catalog import meta
 from .i18n import label
+from .integrity import Integrity
 from .transfers import current_download
 
 
@@ -87,6 +88,7 @@ class Gateway:
         self.spool = root / "queue"
         self.spool.mkdir(exist_ok=True)
         self.policy_lock = asyncio.Lock()
+        self.integrity = Integrity(self)
         self.queued = asyncio.Event()
         self.editing = 0
         self.load_key()
@@ -264,7 +266,7 @@ class Gateway:
                             "INSERT OR IGNORE INTO td_retired VALUES(?,?,unixepoch())",
                             (old["message"], old["document"]),
                         )
-                    elif old["local"]:
+                    if old and old["local"]:
                         self.db.execute(
                             "INSERT OR IGNORE INTO td_discard VALUES(?)",
                             (old["local"],),
@@ -362,8 +364,14 @@ class Gateway:
             raise ConnectionError("Telegram sin conexión")
         marker = current_download.set(progress)
         try:
-            payload = await self.remote.download(part)
-            return await self.verify(part, payload)
+            for attempt in range(2):
+                payload = await self.remote.download(part)
+                try:
+                    return await self.verify(part, payload)
+                except ValueError:
+                    if attempt:
+                        raise
+                    del payload
         finally:
             current_download.reset(marker)
 
@@ -382,7 +390,14 @@ class Gateway:
                     raise FileNotFoundError("Bloque retirado") from None
             else:
                 return await self.verify(part, payload)
-        identity = (key, part["num"], part["message"], part["document"], part["digest"])
+        identity = (
+            key,
+            part["num"],
+            part["message"],
+            part["document"],
+            part["digest"],
+            meta(self.db, "verify_download", "1"),
+        )
         if (partial or self.prefetched == identity) and identity in self.cached:
             self.prefetched = None
             self.cached.move_to_end(identity)
@@ -427,6 +442,7 @@ class Gateway:
                 part["message"],
                 part["document"],
                 part["digest"],
+                meta(self.db, "verify_download", "1"),
             )
             return value
 

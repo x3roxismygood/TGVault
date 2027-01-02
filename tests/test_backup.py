@@ -344,7 +344,12 @@ async def test_saved_index(tmp_path):
         await sync_index(gw)
         assert len(copies) == 1
         gw.remote.send = AsyncMock(return_value=(61, 93))
+        gw.remote.sent_document = SimpleNamespace(id=93, file_reference=b"ref", size=4)
+        client.download_media.return_value = b"test"
         assert await upload_one(gw)
+        assert not db.execute(
+            "SELECT 1 FROM td_parts WHERE local IS NOT NULL"
+        ).fetchone()
         await sync_index(gw)
         client.send_file.assert_awaited_once()
         client.edit_message.assert_awaited_once()

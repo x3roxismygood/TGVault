@@ -90,7 +90,7 @@ def upload_progress(gw, uid, overhead):
         queued += size - overhead
         if current and current[0] == local:
             sending = max(0, min(size, current[1]) - overhead)
-        if problem == "Corrupt":
+        if problem in ("Corrupt", "Mismatch"):
             error = "corrupt"
         elif until:
             retry = max(retry, until)

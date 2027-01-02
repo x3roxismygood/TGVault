@@ -28,6 +28,7 @@ from .catalog import DB_NAME, OLD_DB, meta, set_meta
 from .console import prompt
 from .database import DB_ERRORS
 from .gateway import sha
+from .integrity import Mismatch, Unavailable, compare, file_hashes
 from .transfers import current_download
 
 PACKET = 512 * 1024
@@ -35,6 +36,11 @@ UPLOAD_REQUESTS = 4
 BACKUP_NAMES = (DB_NAME + ".tgv", OLD_DB + ".tgv")
 WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError)
 AUTH_ERRORS = (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)
+EXPIRED = (
+    errors.FileReferenceExpiredError,
+    errors.FilerefUpgradeNeededError,
+    errors.FileReferenceInvalidError,
+)
 
 
 class TelegramInputError(ValueError):
@@ -342,6 +348,8 @@ class Telegram:
         self.requests = asyncio.Lock()
         self.next_read = self.spacing = 0.0
         self.paused_until = 0
+        self.sent_document = None
+        self.hash_cache = {}
 
     @asynccontextmanager
     async def transfer(self, *, reading=False):
@@ -474,6 +482,7 @@ class Telegram:
             if isinstance(result, types.UpdateShortSentMessage):
                 doc = getattr(result.media, "document", None)
                 if doc and doc.size == len(payload):
+                    self.sent_document = doc
                     return result.id, doc.id
             for update in getattr(result, "updates", ()):
                 if isinstance(update, types.UpdateNewMessage):
@@ -485,6 +494,7 @@ class Telegram:
                         and msg.file.name == local + ".td"
                         and msg.document.size == len(payload)
                     ):
+                        self.sent_document = msg.document
                         return msg.id, msg.document.id
             raise OSError("Telegram no confirmó el bloque")
 
@@ -571,7 +581,7 @@ class Telegram:
             or msg.document.size
             != part["size"] + (28 if meta_for_part(self.db, part) == "inherited" else 0)
         ):
-            raise OSError("El documento de Telegram ha cambiado")
+            raise Mismatch()
         return msg
 
     @asynccontextmanager
@@ -587,14 +597,88 @@ class Telegram:
             self.next_read = time.monotonic() + self.spacing
             yield
 
-    async def download(self, part):
+    async def check_upload(self, message, document, payload, digest):
+        async with self.transfer(reading=True):
+            doc, self.sent_document = self.sent_document, None
+            for attempt in range(2):
+                msg = None
+                if not doc or doc.id != document or not doc.file_reference:
+                    msg = await self.client.get_messages("me", ids=message)
+                    if not msg or msg.chat_id != self.owner or not msg.document:
+                        raise FileNotFoundError("Mensaje ausente en Mensajes guardados")
+                    doc = msg.document
+                if doc.id != document or doc.size != len(payload):
+                    raise Mismatch()
+                try:
+                    spans = await file_hashes(self, doc, 0, len(payload))
+                    if spans:
+                        await asyncio.to_thread(compare, spans, payload)
+                        self.remember(doc, spans, digest)
+                        return "sha256"
+                    # Cuando faltan intervalos, se compara el documento con la copia local.
+                    async with self.read_request():
+                        saved = await self.client.download_media(msg or doc, file=bytes)
+                    if saved != payload:
+                        raise Mismatch()
+                    return "bytes"
+                except EXPIRED:
+                    if attempt:
+                        raise
+                    doc = None
+
+    def remember(self, doc, spans, digest):
+        if len(self.hash_cache) >= 16:
+            self.hash_cache.pop(next(iter(self.hash_cache)))
+        self.hash_cache[doc.id] = (time.monotonic() + 120, spans, digest)
+
+    async def check_part(self, gw, part):
+        async with self.transfer(reading=True):
+            for attempt in range(2):
+                msg = await self.resolve(part)
+                try:
+                    spans = await file_hashes(self, msg.document, 0, msg.document.size)
+                    break
+                except EXPIRED:
+                    if attempt:
+                        raise
+            if len(spans) == 1 and msg.document.size == part["size"]:
+                if spans[0].hash.hex() != part["digest"]:
+                    raise Mismatch()
+                return
+            cached = self.hash_cache.get(msg.document.id)
+            if (
+                cached
+                and cached[0] > time.monotonic()
+                and cached[2] == part["digest"]
+                and spans
+                and cached[1] == spans
+            ):
+                return
+        payload = await self.download(part, hashes=spans)
+        await gw.verify(part, payload)
+        if spans:
+            self.remember(msg.document, spans, part["digest"])
+
+    async def download(self, part, *, hashes=None):
         async with self.transfer(reading=True):
             progress = current_download.get()
             target = bytearray()
+            check = hashes is not None or meta(self.db, "verify_download", "1") == "1"
             for attempt in range(3):
                 self.check_wait()
+                doc = None
                 try:
                     msg = await self.resolve(part)
+                    doc = getattr(msg, "document", None)
+                    spans = ()
+                    if check and doc:
+                        cached = self.hash_cache.get(doc.id)
+                        if hashes is not None:
+                            spans = hashes
+                        elif cached and cached[0] > time.monotonic():
+                            spans = cached[1]
+                        else:
+                            spans = await file_hashes(self, doc, 0, msg.file.size)
                     if msg.file.size <= PACKET:
                         async with self.read_request():
                             result = await self.client.download_media(msg, file=bytes)
@@ -602,13 +686,26 @@ class Telegram:
                             raise OSError("Documento incompleto")
                         if progress:
                             progress.receiving(part["size"] - progress.overhead)
-                        return result
-                    await self.read_document(msg, target, progress)
-                    return target
+                    else:
+                        await self.read_document(msg, target, progress)
+                        result = target
+                    if spans:
+                        await asyncio.to_thread(compare, spans, result)
+                    return result
+                except Mismatch:
+                    if doc is None:
+                        raise
+                    self.hash_cache.pop(doc.id, None)
+                    if attempt:
+                        raise
+                    target.clear()
+                    hashes = None
+                    if progress:
+                        progress.received = max(
+                            0, progress.received - (part["size"] - progress.overhead)
+                        )
                 except (
-                    errors.FileReferenceExpiredError,
-                    errors.FilerefUpgradeNeededError,
-                    errors.FileReferenceInvalidError,
+                    *EXPIRED,
                     ConnectionError,
                     TimeoutError,
                     errors.TimedOutError,
@@ -661,9 +758,50 @@ class Telegram:
                 if progress:
                     progress.state = "downloading"
 
-    async def legacy(self, part, start, end):
+    async def legacy(self, part, start, end, *, manual=False):
         async with self.transfer(reading=True):
             msg = await self.resolve(part)
+        if (manual or meta(self.db, "verify_download", "1") == "1") and getattr(
+            msg, "document", None
+        ):
+            while start < end:
+                # T-Drive guardaba documentos enteros. Solo amplía el rango a
+                # los segmentos necesarios para comprobar la siguiente ventana.
+                for attempt in range(2):
+                    try:
+                        async with self.transfer(reading=True):
+                            if attempt:
+                                msg = await self.resolve(part)
+                            stop = min(start + PACKET, end)
+                            spans = await file_hashes(self, msg.document, start, stop)
+                        if spans:
+                            first = spans[0].offset
+                            last = spans[-1].offset + spans[-1].limit
+                            body = bytearray()
+                            async for chunk in self.legacy_bytes(msg, first, last):
+                                body.extend(chunk)
+                            await asyncio.to_thread(compare, spans, body, first)
+                            stop = min(last, end)
+                            yield bytes(body[start - first : stop - first])
+                            del body
+                            start = stop
+                        elif manual:
+                            raise Unavailable()
+                        else:
+                            async for chunk in self.legacy_bytes(msg, start, stop):
+                                start += len(chunk)
+                                yield chunk
+                        break
+                    except (Mismatch, *EXPIRED):
+                        if attempt:
+                            raise
+            return
+        if manual:
+            raise Unavailable()
+        async for chunk in self.legacy_bytes(msg, start, end):
+            yield chunk
+
+    async def legacy_bytes(self, msg, start, end):
         block = PACKET
         offset = start // block * block
         async with self.client.iter_download(
@@ -752,10 +890,36 @@ async def upload_one(gw):
                 )
             path.unlink(missing_ok=True)
             return True
-        message, document = await gw.remote.send(payload, part["local"])
+        check = meta(db, "verify_upload", "1") == "1" or part["message"] is not None
+        if part["message"] is not None:
+            message, document = part["message"], part["document"]
+        else:
+            message, document = await gw.remote.send(payload, part["local"])
+        if check and isinstance(gw.remote, Telegram):
+            # Una interrupción durante la verificación solo debe repetir la lectura.
+            with db:
+                db.execute("DELETE FROM td_outbox WHERE local=?", (part["local"],))
+                changed = db.execute(
+                    "UPDATE td_parts SET message=?,document=? WHERE local=?",
+                    (message, document, part["local"]),
+                ).rowcount
+                if not changed:
+                    db.execute(
+                        "INSERT OR IGNORE INTO td_retired VALUES(?,?,unixepoch())",
+                        (message, document),
+                    )
+            if not changed:
+                path.unlink(missing_ok=True)
+                return True
+            method = await gw.remote.check_upload(
+                message, document, payload, part["digest"]
+            )
+            gw.integrity.confirmed(part, document, method)
     except Exception as exc:
         delay = min(3600, 15 * 2 ** min(8, part["attempts"]))
         retry = max(int(time.time()) + delay, int(meta(db, "wait_until", 0)))
+        if isinstance(exc, Mismatch) and part["attempts"] >= 2:
+            retry = 2**63 - 1
         with db:
             db.execute(
                 """UPDATE td_parts SET attempts=attempts+1,retry=?,error=?
