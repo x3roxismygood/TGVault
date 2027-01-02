@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "سلامة الملفات",
+  "verifyUpload": "التحقق من الملفات بعد رفعها",
+  "verifyUploadHelp": "يقارن البيانات المرسلة بقيم التجزئة التي يوفرها تيليجرام للتأكد من تخزينها بشكل صحيح. قد يستغرق الرفع وقتًا أطول.",
+  "verifyDownload": "التحقق من الملفات أثناء التنزيل",
+  "verifyDownloadHelp": "يجري فحوصًا إضافية لاكتشاف الملفات التالفة أو غير المكتملة. قد يستغرق التنزيل وقتًا أطول.",
+  "verifyFiles": "التحقق من السلامة",
+  "integrityFiles": "الملفات المفحوصة",
+  "integrityBlocks": "الكتل المفحوصة",
+  "integrityErrors": "الأخطاء",
+  "integrityDate": "آخر تحقق كامل",
+  "integrity_checking": "جارٍ التحقق من السلامة…",
+  "integrity_checked": "تم التحقق من السلامة",
+  "integrity_partial": "تحقق جزئي",
+  "integrity_pending": "التحقق قيد الانتظار",
+  "integrity_unavailable": "التحقق غير متاح",
+  "integrity_missing": "لم يتم العثور على المستند",
+  "integrity_damaged": "خطأ في السلامة",
+  "integrity_offline": "خطأ في الاتصال",
+  "integrity_cancelled": "أُلغي التحقق"
+}

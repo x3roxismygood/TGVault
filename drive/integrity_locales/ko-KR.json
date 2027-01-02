@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "파일 무결성",
+  "verifyUpload": "업로드 후 파일 검증",
+  "verifyUploadHelp": "전송한 데이터와 Telegram의 해시를 비교하여 올바르게 저장되었는지 확인합니다. 업로드가 더 오래 걸릴 수 있습니다.",
+  "verifyDownload": "다운로드 중 파일 검증",
+  "verifyDownloadHelp": "손상되거나 불완전한 파일을 찾기 위해 추가 검사를 수행합니다. 다운로드가 더 오래 걸릴 수 있습니다.",
+  "verifyFiles": "무결성 검증",
+  "integrityFiles": "확인한 파일",
+  "integrityBlocks": "확인한 블록",
+  "integrityErrors": "오류",
+  "integrityDate": "최근 전체 검증",
+  "integrity_checking": "무결성 확인 중…",
+  "integrity_checked": "무결성 확인됨",
+  "integrity_partial": "부분 검증",
+  "integrity_pending": "검증 대기 중",
+  "integrity_unavailable": "검증할 수 없음",
+  "integrity_missing": "문서를 찾을 수 없음",
+  "integrity_damaged": "무결성 오류",
+  "integrity_offline": "연결 오류",
+  "integrity_cancelled": "검증이 취소됨"
+}

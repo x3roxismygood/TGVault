@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "Integridad de los archivos",
+  "verifyUpload": "Verificar archivos después de subirlos",
+  "verifyUploadHelp": "Compara los datos enviados con los hashes proporcionados por Telegram para comprobar que se han almacenado correctamente. Esta operación puede aumentar el tiempo de subida.",
+  "verifyDownload": "Verificar archivos durante la descarga",
+  "verifyDownloadHelp": "Realiza comprobaciones adicionales para detectar archivos dañados o incompletos durante la descarga. Esta operación puede aumentar el tiempo de descarga.",
+  "verifyFiles": "Verificar integridad",
+  "integrityFiles": "Archivos comprobados",
+  "integrityBlocks": "Bloques comprobados",
+  "integrityErrors": "Errores",
+  "integrityDate": "Última verificación completa",
+  "integrity_checking": "Verificando integridad…",
+  "integrity_checked": "Integridad verificada",
+  "integrity_partial": "Verificación parcial",
+  "integrity_pending": "Verificación pendiente",
+  "integrity_unavailable": "Verificación no disponible",
+  "integrity_missing": "Documento no encontrado",
+  "integrity_damaged": "Error de integridad",
+  "integrity_offline": "Error de conexión",
+  "integrity_cancelled": "Verificación cancelada"
+}

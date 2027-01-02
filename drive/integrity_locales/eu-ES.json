@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "Fitxategien osotasuna",
+  "verifyUpload": "Egiaztatu fitxategiak igo ondoren",
+  "verifyUploadHelp": "Bidalitako datuak Telegramen hash balioekin alderatu, ondo gorde direla egiaztatzeko. Igoerek denbora gehiago behar izan dezakete.",
+  "verifyDownload": "Egiaztatu fitxategiak deskargatzean",
+  "verifyDownloadHelp": "Egin egiaztapen osagarriak hondatutako edo osatu gabeko fitxategiak hautemateko. Deskargek denbora gehiago behar izan dezakete.",
+  "verifyFiles": "Egiaztatu osotasuna",
+  "integrityFiles": "Egiaztatutako fitxategiak",
+  "integrityBlocks": "Egiaztatutako blokeak",
+  "integrityErrors": "Erroreak",
+  "integrityDate": "Azken egiaztapen osoa",
+  "integrity_checking": "Osotasuna egiaztatzen…",
+  "integrity_checked": "Osotasuna egiaztatuta",
+  "integrity_partial": "Egiaztapen partziala",
+  "integrity_pending": "Egiaztatzeko zain",
+  "integrity_unavailable": "Ezin da egiaztatu",
+  "integrity_missing": "Ez da dokumentua aurkitu",
+  "integrity_damaged": "Osotasun-errorea",
+  "integrity_offline": "Konexio-errorea",
+  "integrity_cancelled": "Egiaztapena bertan behera utzi da"
+}

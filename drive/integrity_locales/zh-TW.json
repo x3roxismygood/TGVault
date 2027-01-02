@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "檔案完整性",
+  "verifyUpload": "上傳後驗證檔案",
+  "verifyUploadHelp": "將傳送的資料與 Telegram 提供的雜湊值比對，確認資料已正確儲存。上傳可能需要更長時間。",
+  "verifyDownload": "下載時驗證檔案",
+  "verifyDownloadHelp": "額外檢查檔案是否損毀或不完整。下載可能需要更長時間。",
+  "verifyFiles": "驗證完整性",
+  "integrityFiles": "已檢查檔案",
+  "integrityBlocks": "已檢查區塊",
+  "integrityErrors": "錯誤",
+  "integrityDate": "上次完整驗證",
+  "integrity_checking": "正在驗證完整性…",
+  "integrity_checked": "完整性已驗證",
+  "integrity_partial": "部分驗證",
+  "integrity_pending": "等待驗證",
+  "integrity_unavailable": "無法驗證",
+  "integrity_missing": "找不到文件",
+  "integrity_damaged": "完整性錯誤",
+  "integrity_offline": "連線錯誤",
+  "integrity_cancelled": "已取消驗證"
+}

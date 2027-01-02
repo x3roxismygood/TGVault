@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "Integralność plików",
+  "verifyUpload": "Sprawdzaj pliki po przesłaniu",
+  "verifyUploadHelp": "Porównuje wysłane dane ze skrótami z Telegrama, aby sprawdzić poprawność zapisu. Przesyłanie może potrwać dłużej.",
+  "verifyDownload": "Sprawdzaj pliki podczas pobierania",
+  "verifyDownloadHelp": "Dodatkowe kontrole wykrywają pliki uszkodzone lub niekompletne. Pobieranie może potrwać dłużej.",
+  "verifyFiles": "Sprawdź integralność",
+  "integrityFiles": "Sprawdzone pliki",
+  "integrityBlocks": "Sprawdzone bloki",
+  "integrityErrors": "Błędy",
+  "integrityDate": "Ostatnia pełna kontrola",
+  "integrity_checking": "Sprawdzanie integralności…",
+  "integrity_checked": "Integralność potwierdzona",
+  "integrity_partial": "Sprawdzono częściowo",
+  "integrity_pending": "Oczekiwanie na weryfikację",
+  "integrity_unavailable": "Weryfikacja niedostępna",
+  "integrity_missing": "Nie znaleziono dokumentu",
+  "integrity_damaged": "Błąd integralności",
+  "integrity_offline": "Błąd połączenia",
+  "integrity_cancelled": "Anulowano weryfikację"
+}

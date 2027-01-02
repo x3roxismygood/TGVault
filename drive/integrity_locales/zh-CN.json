@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "文件完整性",
+  "verifyUpload": "上传后验证文件",
+  "verifyUploadHelp": "将发送的数据与 Telegram 提供的哈希值进行比较，确认数据已正确存储。上传可能需要更长时间。",
+  "verifyDownload": "下载时验证文件",
+  "verifyDownloadHelp": "额外检查文件是否损坏或不完整。下载可能需要更长时间。",
+  "verifyFiles": "验证完整性",
+  "integrityFiles": "已检查文件",
+  "integrityBlocks": "已检查分块",
+  "integrityErrors": "错误",
+  "integrityDate": "上次完整验证",
+  "integrity_checking": "正在验证完整性…",
+  "integrity_checked": "完整性已验证",
+  "integrity_partial": "部分验证",
+  "integrity_pending": "等待验证",
+  "integrity_unavailable": "无法验证",
+  "integrity_missing": "未找到文档",
+  "integrity_damaged": "完整性错误",
+  "integrity_offline": "连接错误",
+  "integrity_cancelled": "已取消验证"
+}

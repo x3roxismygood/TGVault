@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "ファイルの整合性",
+  "verifyUpload": "アップロード後にファイルを検証する",
+  "verifyUploadHelp": "送信したデータを Telegram のハッシュと照合し、正しく保存されたか確認します。アップロードに時間がかかる場合があります。",
+  "verifyDownload": "ダウンロード中にファイルを検証する",
+  "verifyDownloadHelp": "追加の検証で破損したファイルや不完全なファイルを検出します。ダウンロードに時間がかかる場合があります。",
+  "verifyFiles": "整合性を検証",
+  "integrityFiles": "検証したファイル",
+  "integrityBlocks": "検証したブロック",
+  "integrityErrors": "エラー",
+  "integrityDate": "前回の完全な検証",
+  "integrity_checking": "整合性を検証中…",
+  "integrity_checked": "整合性を確認しました",
+  "integrity_partial": "一部のみ検証済み",
+  "integrity_pending": "検証待ち",
+  "integrity_unavailable": "検証できません",
+  "integrity_missing": "ドキュメントが見つかりません",
+  "integrity_damaged": "整合性エラー",
+  "integrity_offline": "接続エラー",
+  "integrity_cancelled": "検証がキャンセルされました"
+}

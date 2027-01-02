@@ -1,4 +1,5 @@
 import "./about.mjs";
+import { integritySettings } from "./integrity.mjs";
 import { upload } from "./upload.mjs";
 import { beginUpload, download, transfers, workerProgress } from "./transfers.mjs";
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
@@ -59,6 +60,7 @@ window.tgvLanguage = (language, messages) => {
     return;
   }
   translate(panel);
+  integritySettings(panel);
   for (const input of panel.querySelectorAll("input")) input.setCustomValidity("");
   if (!settings) return;
   const form = panel.querySelector("#two-factor");
@@ -251,6 +253,7 @@ async function policy(changes) {
   sync.disabled = false;
   backupStatus(sync);
   network(panel);
+  integritySettings(panel);
 }
 
 window.tgvPlayer = () => ({

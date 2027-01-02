@@ -796,6 +796,13 @@ class UI(Account):
         db = self.db
         if op in ("GET site/about", "POST site/about", "PUT site/about"):
             return await self.about.handle(req)
+        if op in (
+            "GET file/integrity",
+            "PUT file/integrity",
+            "POST file/integrity",
+            "DELETE file/integrity",
+        ):
+            return await self.gw.integrity.handle(req, sid)
         if meta(db, "mode") in ("enhanced", "maximum") and not meta(db, "recipient"):
             raise web.HTTPConflict(text=label("missingKey"))
         if op == "GET user/me" or op == "GET user/info/owner":

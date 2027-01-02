@@ -1,0 +1,21 @@
+{
+  "integrityTitle": "Целостность файлов",
+  "verifyUpload": "Проверять файлы после отправки",
+  "verifyUploadHelp": "Сравнивает отправленные данные с хешами Telegram, чтобы проверить правильность сохранения. Отправка может занять больше времени.",
+  "verifyDownload": "Проверять файлы при скачивании",
+  "verifyDownloadHelp": "Дополнительная проверка выявляет повреждённые или неполные файлы. Скачивание может занять больше времени.",
+  "verifyFiles": "Проверить целостность",
+  "integrityFiles": "Проверено файлов",
+  "integrityBlocks": "Проверено блоков",
+  "integrityErrors": "Ошибки",
+  "integrityDate": "Последняя полная проверка",
+  "integrity_checking": "Проверка целостности…",
+  "integrity_checked": "Целостность подтверждена",
+  "integrity_partial": "Частичная проверка",
+  "integrity_pending": "Ожидание проверки",
+  "integrity_unavailable": "Проверка недоступна",
+  "integrity_missing": "Документ не найден",
+  "integrity_damaged": "Ошибка целостности",
+  "integrity_offline": "Ошибка подключения",
+  "integrity_cancelled": "Проверка отменена"
+}

@@ -128,11 +128,19 @@ def settings(content):
 
 def adapt_menu(content):
     api = b"function Ee(e,t,n=$e){return async(r,o)=>"
+    menu = b"p.showDelete&&l.jsxs(jt,{hoverColor:r.palette.error.light,onClick:()=>n(e5(e,u))"
     if content.count(api) != 1:
         raise ValueError("Ha cambiado el cliente HTTP de la interfaz")
     content = content.replace(
         api,
         b'window.tgvAboutCall=(method,data,license)=>lc.dispatch(Ee("/site/about",{method,data,params:license?{license}:undefined},{...$e,bypassSnackbar:()=>true}));'
+        b'window.tgvIntegrityCall=(method,data)=>lc.dispatch(Ee("/file/integrity",{method,data},{...$e,bypassSnackbar:()=>true}));'
         + api,
     )
-    return content
+    if content.count(menu) != 1:
+        return content
+    return content.replace(
+        menu,
+        b'u.length>0&&p.showDelete&&l.jsxs(jt,{onClick:()=>{h();window.tgvVerify(u.map(f=>f.id))},children:[l.jsx(xt,{children:l.jsx(U2,{fontSize:"small"})}),l.jsx(dt,{children:t("application:tgvault.verifyFiles")})]}),'
+        + menu,
+    )
