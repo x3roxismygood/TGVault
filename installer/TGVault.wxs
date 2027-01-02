@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="TGVault" Manufacturer="TGVault" Version="$(Version)"
+           ProductCode="$(ProductCode)" Language="1034" InstallerVersion="500"
+           Scope="perMachine" UpgradeCode="8E74D73B-4855-4841-8F68-C31809309C0A">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="Ya está instalada una versión más reciente de TGVault." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="TGVault.ico" SourceFile="$(Payload)\Design\favicon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="TGVault.ico" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="APP" Name="TGVault">
+        <Directory Id="RUNTIME" Name="runtime">
+          <Component Id="Service" Guid="4E6527C0-61AD-4A14-A4F1-55D1DB467699">
+            <File Id="Host" Source="$(Payload)\runtime\pythonw.exe" KeyPath="yes">
+              <Shortcut Id="Open" Directory="ProgramMenuFolder" Name="TGVault"
+                        Advertise="yes" Arguments="-I -m drive.service open"
+                        WorkingDirectory="APP" Icon="TGVault.ico" />
+            </File>
+            <ServiceInstall Name="TGVault" DisplayName="TGVault"
+                            Description="Almacenamiento personal de TGVault."
+                            Type="ownProcess" Start="auto" ErrorControl="normal"
+                            Account="NT SERVICE\TGVault" Arguments="-I -m drive.service"
+                            Vital="yes" />
+            <ServiceControl Name="TGVault" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="PROGRAMDATA" Name="TGVault">
+        <Component Id="Storage" Guid="FEC01D17-CE97-4BD6-8514-2571D269B182" Permanent="yes">
+          <CreateFolder>
+            <!-- Administradores, SYSTEM y el SID de NT SERVICE\TGVault. -->
+            <PermissionEx Sddl="D:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;S-1-5-80-167686568-2637535387-3329171187-3113528141-895186205)" />
+          </CreateFolder>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="TGVault" Title="TGVault" Level="1">
+      <ComponentRef Id="Service" />
+      <ComponentRef Id="Storage" />
+      <ComponentGroupRef Id="Files" />
+    </Feature>
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Abrir TGVault" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="Launch" FileRef="Host" ExeCommand="-I -m drive.service open"
+                  Execute="immediate" Return="asyncNoWait" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="Launch"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT REMOVE" Order="1" />
+    </UI>
+  </Package>
+</Wix>
