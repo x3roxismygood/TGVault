@@ -298,8 +298,16 @@ class UI:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         if response.content_type == "text/html":
-            response.headers.setdefault("X-Frame-Options", "DENY")
-            response.headers.setdefault("Content-Security-Policy", self.policy)
+            viewer = request.path == "/pdfviewer.html"
+            policy = self.policy
+            if viewer:
+                policy = policy.replace(
+                    "frame-ancestors 'none'", "frame-ancestors 'self'"
+                )
+            response.headers.setdefault(
+                "X-Frame-Options", "SAMEORIGIN" if viewer else "DENY"
+            )
+            response.headers.setdefault("Content-Security-Policy", policy)
 
     def user(self):
         username = meta(self.db, "username")

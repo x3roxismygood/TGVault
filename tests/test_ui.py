@@ -36,6 +36,15 @@ def test_only_frontend_is_distributed():
             )
 
 
+def test_pdf_reads_from_unlocked_tab():
+    path = "assets/pdfjs/pdf.mjs"
+    with zipfile.ZipFile(WEB) as ui:
+        pdf = read_asset(ui, path, "assets/test/")
+        assert pdf.count(b"window.parent.fetch(url, createFetchOptions(") == 2
+    with pytest.raises(ValueError, match="PDF"):
+        read_asset(Mock(read=Mock(return_value=b"")), path, "assets/test/")
+
+
 def test_transfer_panel():
     with zipfile.ZipFile(WEB) as ui:
         entry = re.search(rb'src="/(assets/index-[^"]+\.js)"', ui.read("index.html"))[

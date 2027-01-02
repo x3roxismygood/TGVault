@@ -217,6 +217,13 @@ def read_asset(assets, name, prefix):
         )
         content = content.replace(LEGACY_SCHEME.capitalize().encode(), b"TGVault")
     if name.endswith((".js", ".mjs")):
+        if name == "assets/pdfjs/pdf.mjs":
+            # La clave está en la pestaña que abre el visor. Tanto la primera
+            # petición como los rangos deben pasar por su service worker.
+            fetch = b"fetch(url, createFetchOptions("
+            if content.count(fetch) != 2:
+                raise ValueError("Ha cambiado la lectura de PDF")
+            content = content.replace(fetch, b"window.parent." + fetch)
         if name.startswith("assets/index-"):
             if b"application:fileManager.basicInfo" in content:
                 content = streaming_upload(file_details(content))

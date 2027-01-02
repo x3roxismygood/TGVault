@@ -41,6 +41,11 @@ async def test_bundled_ui(tmp_path, monkeypatch, unused_tcp_port):
             ON e.source=o.key WHERE NOT e.folder AND o.key IS NULL""").fetchone()
         remote = MemoryRemote()
         async with running(root, db, remote) as (url, gw), ClientSession() as client:
+            async with client.get(site + "/pdfviewer.html") as viewer:
+                assert viewer.headers["X-Frame-Options"] == "SAMEORIGIN"
+                policy = viewer.headers["Content-Security-Policy"]
+                assert "frame-ancestors 'self'" in policy
+                assert "script-src 'self'" in policy
             async with client.get(site) as res:
                 assert res.headers["X-Frame-Options"] == "DENY"
                 assert (
