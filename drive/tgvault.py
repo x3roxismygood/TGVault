@@ -57,6 +57,7 @@ from .catalog import (
     open_db,
     set_meta,
 )
+from .catalogs import Catalogs
 from .compat import HOME_ROUTES, WEB
 from .database import DB_ERRORS, INTEGRITY_ERRORS
 from .files import (
@@ -348,6 +349,7 @@ class UI(Account):
         self.login_lock = asyncio.Lock()
         self.failures = {}
         self.network = Network(self.db, *listen_address())
+        self.catalogs = Catalogs(self)
         self.about = About(gw)
         self.links = {}
         self.downloads = {}
@@ -393,6 +395,15 @@ class UI(Account):
 
     @web.middleware
     async def guard(self, request, handler):
+        if self.catalogs.exclusive:
+            raise web.HTTPServiceUnavailable()
+        self.catalogs.requests += 1
+        try:
+            return await self.authorize(request, handler)
+        finally:
+            self.catalogs.requests -= 1
+
+    async def authorize(self, request, handler):
         req = request
         locale = req.headers.get("X-TGV-Language")
         if locale not in LANGUAGES:
@@ -1259,6 +1270,8 @@ async def running(root, db, remote):
         app.router.add_put("/api/ui/privacy", ui.privacy.handle)
         app.router.add_get("/api/ui/privacy/alive", ui.alive)
         app.router.add_get("/api/ui/privacy/ca", ui.certificate)
+        app.router.add_get("/api/ui/privacy/catalogs", ui.catalogs.handle)
+        app.router.add_post("/api/ui/privacy/catalogs", ui.catalogs.handle)
         app.router.add_post("/api/ui/privacy/{action}", ui.preferences)
         app.router.add_route("*", "/api/v4/{path:.*}", ui.api)
         app.router.add_get("/content/{token}", ui.download)
@@ -1278,6 +1291,7 @@ async def running(root, db, remote):
                     await renewal
         finally:
             await runner.cleanup()
+            ui.catalogs.close()
             await ui.about.close()
             await gw.integrity.close()
             ahead = gw.ahead

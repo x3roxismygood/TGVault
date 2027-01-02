@@ -672,7 +672,7 @@ async def test_settings_and_explorer(site, width, language, tmp_path):
         other = "en-US" if language == "es-ES" else "es-ES"
         messages = await page.request.get(f"{url}/locales/{other}/application.json")
         translated = (await messages.json())["tgvault"]
-        await page.get_by_role("combobox").first.click()
+        await page.locator(".MuiSelect-select[role=combobox]").first.click()
         async with page.expect_response("**/user/setting") as changed:
             await page.locator(f'[role=option][data-value="{other}"]').click()
         assert (await (await changed.value).json())["code"] == 0

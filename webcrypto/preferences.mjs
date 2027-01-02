@@ -1,5 +1,6 @@
 import "./about.mjs";
 import { integritySettings } from "./integrity.mjs";
+import { catalogs } from "./catalogs.mjs";
 import { upload } from "./upload.mjs";
 import { beginUpload, download, transfers, workerProgress } from "./transfers.mjs";
 import { bytesToHex as hex } from "@noble/hashes/utils.js";
@@ -67,6 +68,7 @@ window.tgvLanguage = (language, messages) => {
   factorLabels(form);
   sessions(panel);
   backupStatus(panel.querySelector("[name=index_sync]"));
+  catalogs(panel, t, locale, settings, readKey, switched, policy);
   render();
 };
 
@@ -109,7 +111,24 @@ window.addEventListener("pagehide", () => {
   lock();
   if (unlocked) sessionStorage.setItem("tgv-relock", "1");
 });
-channel?.addEventListener("message", () => { lock(); active = undefined; });
+channel?.addEventListener("message", e => {
+  lock();
+  active = undefined;
+  if (e.data === "catalog") location.replace("/home");
+});
+
+async function switched({ storage, session }) {
+  lock();
+  transfers.clear(true);
+  localStorage.setItem(storage, JSON.stringify({ current: "owner", sessions: { owner: session }, anonymousSettings: {} }));
+  for (let i = 0; i < 60; i++) {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const ping = await fetch("/api/v4/site/ping", { cache: "no-store" }).catch(() => null);
+    if (ping?.ok) break;
+  }
+  channel?.postMessage("catalog");
+  location.replace("/home");
+}
 function warn(text) {
   let box = document.getElementById("tgv-warning");
   if (box) box.remove();
@@ -254,6 +273,7 @@ async function policy(changes) {
   backupStatus(sync);
   network(panel);
   integritySettings(panel);
+  catalogs(panel, t, locale, settings, readKey, switched, policy);
 }
 
 window.tgvPlayer = () => ({
@@ -332,7 +352,8 @@ function backupStatus(sync) {
       dateTime(settings.index_time) +
       (settings.pending_sync ? ". " + t.pending : "")
     : sync.checked ? t.initial : "";
-  panel.querySelector("#index-time").textContent = sync.checked && settings.index_error ? t.retrySync : last;
+  const reason = settings.index_error === "offline" ? t.offline : t.conflictDB;
+  panel.querySelector("#index-time").textContent = [last, sync.checked && settings.index_error ? reason : ""].filter(Boolean).join(" ");
 }
 
 const markup = `
@@ -395,6 +416,15 @@ tgv-privacy #key-label:focus-within .pick {outline:2px solid var(--accent)}
 tgv-privacy .pick {display:block;width:fit-content;padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-block:4px}
 tgv-privacy bdi {overflow-wrap:anywhere}
 tgv-privacy #security-mode {max-width:620px}
+tgv-privacy #catalogs fieldset {border:0;min-width:0;margin:0;padding:0}
+tgv-privacy #catalogs dialog {padding:20px;overflow-wrap:anywhere}
+tgv-privacy #catalogs dialog form {margin:0}
+tgv-privacy #catalogs select {text-overflow:ellipsis}
+tgv-privacy #catalogs progress {width:100%}
+tgv-privacy #catalogs label {display:block}
+tgv-privacy #catalogs > label, tgv-privacy #remote-list {margin-top:16px}
+tgv-privacy #catalogs .db-detail {overflow-wrap:anywhere;font-size:13px;margin:4px 0}
+tgv-privacy #catalogs label:has(input[type=checkbox]) {display:flex}
 tgv-privacy #security-mode label {display:block}
 tgv-privacy #passkey-choice {margin-bottom:16px}
 tgv-privacy #passkey-choice>div {position:relative;display:flex;align-items:center;gap:8px;margin-block:12px}
@@ -575,10 +605,48 @@ tgv-privacy #recovery output {font-family:monospace;user-select:all}
 <output aria-live="polite"></output>
 </form>
 </details>
-<div class="box">
+<div class="box" id="catalogs">
+<h3 data-label="dbTitle"></h3>
+<p class="db-detail" id="active-info"></p>
+<label><strong data-label="dbName"></strong><input name="dbName" maxlength="240" autocomplete="off"></label>
+<p data-label="nameHelp"></p>
+<div class="actions">
+<button type="button" data-operation="rename" data-label="renameDB"></button>
+<button type="button" data-operation="download" data-label="downloadDB"></button>
+</div>
 <label><input type="checkbox" name="index_sync" checked disabled><strong data-label="sync"></strong></label>
 <p data-label="syncHelp"></p>
 <span id="index-time" aria-live="polite"></span>
+<label><strong data-label="localCopies"></strong><select id="local-db"></select></label>
+<div class="actions">
+<button type="button" data-operation="switch" data-label="switchDB"></button>
+<button type="button" data-operation="create" data-label="createDB"></button>
+<button type="button" data-operation="search" data-label="searchDB"></button>
+</div><output aria-live="polite"></output>
+<div id="remote-list" hidden>
+<label><strong data-label="remoteCopies"></strong><select id="remote-db"></select></label>
+<p class="db-detail" id="remote-info"></p>
+<div class="actions">
+<button type="button" data-operation="restore" data-label="restoreCopy"></button>
+<button type="button" data-operation="delete" data-label="removeDB"></button>
+</div></div>
+<dialog aria-labelledby="db-action"><form method="post" autocomplete="off">
+<h3 id="db-action"></h3><strong></strong>
+<fieldset>
+<div data-for="create"><label><span data-label="dbName"></span><input name="newName" maxlength="240"></label>
+<p data-label="setupStandard"></p>
+<label><input type="checkbox" name="sync" checked><span data-label="sync"></span></label></div>
+<div data-for="delete"><p data-label="deleteHelp"></p><p data-label="deleteRisk"></p>
+<label><span data-label="confirmName"></span><input name="confirmation"></label></div>
+<label><span data-label="loginPassword"></span><input type="password" name="password" required autocomplete="current-password"></label>
+<label><span data-label="code"></span><input name="code" autocomplete="one-time-code"></label>
+</fieldset><div class="material" hidden>
+<label><span data-label="selectKey"></span><input type="file" name="file"></label>
+<label><span data-label="password"></span><input type="password" name="pass" autocomplete="off"></label></div>
+<progress hidden></progress><output aria-live="polite"></output>
+<div class="actions"><button type="button" data-label="cancel"></button>
+<button type="submit" class="primary" data-label="confirm"></button></div>
+</form></dialog>
 </div>
 </div>`;
 

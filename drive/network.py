@@ -245,9 +245,12 @@ class Network:
         ips = await asyncio.to_thread(addresses) if setup == "auto" else []
         if setup:
             try:
+                root = self.db.path.parent
+                if root.parent.name == "catalogs":
+                    root = root.parent.parent / "instance"
                 context, ca = await asyncio.to_thread(
                     tls.context,
-                    self.db.path.parent / "tls",
+                    root / "tls",
                     setup,
                     ips,
                     (*PRIVATE, LOOPBACK),
