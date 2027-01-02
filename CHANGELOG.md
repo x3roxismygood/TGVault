@@ -2,6 +2,21 @@
 
 ## Próxima versión
 
+### Instalación y configuración
+
+- El instalador de Windows x64 incluye las dependencias, registra el servicio TGVault y añade un acceso directo al menú Inicio. Al desinstalar se conserva la carpeta de datos.
+- El asistente del navegador permite crear el administrador, vincular Telegram por QR o teléfono y configurar la protección y las copias. Docker Compose arranca el asistente en instalaciones nuevas.
+- **Configuración → Acerca de** muestra la versión, el estado del servicio y la cola, las licencias y los enlaces del proyecto. Puedes buscar actualizaciones o activar la consulta diaria a GitHub.
+
+### Bases de datos
+
+- El asistente busca las copias de Mensajes guardados y permite elegir cuál recuperar sin escribir comandos.
+- Una misma cuenta puede guardar varias bases de datos con nombres distintos. En Preferencias puedes cambiar de base, renombrarla, descargar una copia y eliminar una copia de Telegram sin borrar los bloques.
+
+### Integridad y transferencias
+
+- Las subidas y las descargas pueden comprobar los segmentos de cada documento con las huellas SHA-256 de Telegram. Ambas comprobaciones vienen activadas y se pueden ajustar por separado en Preferencias.
+- El menú de archivos permite verificar una selección o una carpeta, seguir el progreso y cancelar la comprobación.
 - El panel de transferencias distingue los datos recibidos por el servidor, los confirmados por Telegram y los entregados al navegador. Muestra la velocidad, el tiempo restante y los errores.
 - Las subidas y las descargas pueden avanzar a la vez. Al saltar en un vídeo se cancelan las lecturas que ya no se necesitan y se reutilizan los bloques recientes.
 - Las descargas largas ya no mantienen abierto el evento del navegador que podía interrumpirlas a los cinco minutos.
@@ -11,6 +26,11 @@
 - Si se pierde la confirmación de un envío, TGVault comprueba si el bloque ya está en Mensajes guardados antes de repetirlo.
 - Las descargas parciales y los saltos en vídeos acceden directamente al bloque solicitado.
 - La base de datos se actualiza al arrancar. Las copias grandes se preparan y restauran en disco.
+
+### Interfaz
+
+- Se corrige el contorno del campo de contraseña al recibir el foco.
+- Se añade una herramienta para comprobar las adaptaciones de Cloudreve con otras versiones de la interfaz sin reemplazar la incluida.
 
 ## v0.1.0 - 1 de Enero de 2027
 

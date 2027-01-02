@@ -6,7 +6,17 @@ Usa el [canal privado de seguridad](https://github.com/x3roxismygood/TGVault/sec
 
 Di qué versión o commit usas, en qué sistema, qué ocurre y cómo reproducirlo con datos inventados. No envíes claves, códigos, cookies, enlaces de descarga, sesiones, bases de datos, registros completos ni capturas con datos personales.
 
-Mientras no haya una versión publicada, solo se mantiene la rama `main`.
+Indica si usas una [versión publicada](https://github.com/x3roxismygood/TGVault/releases) o el código de una rama. Puedes consultar la versión en **Configuración → Acerca de**. Revisa los datos de diagnóstico antes de compartirlos.
+
+## Primer acceso
+
+La creación del administrador requiere una autorización de un solo uso. Caduca a los 15 minutos. No compartas el enlace inicial, el código de instalación, el QR de Telegram ni las credenciales de su API.
+
+- En Windows abre el acceso directo del instalador. El servicio se ejecuta como `NT SERVICE\TGVault`. Conserva los permisos de `%ProgramData%\TGVault` y la identidad del servicio.
+- En Docker protege `data/setup/initial.txt`. No lo incluyas en imágenes, copias públicas ni repositorios. Con `TD_SETUP_LOCAL=1`, TGVault puede tratar las conexiones de la red privada de Docker a localhost como locales porque el contenedor ve la pasarela. Mantén el puerto publicado solo en `127.0.0.1` y no compartas esa red con contenedores en los que no confíes.
+- Para un [despliegue remoto](docs/INSTALLATION.md#servidor-remoto), desactiva `TD_SETUP_LOCAL`, configura HTTPS y entrega la autorización con un archivo protegido en `TD_SETUP_SECRET_FILE`.
+
+Si ya creaste el administrador, reanuda el asistente con sus credenciales. Si una instalación existente pide crear otro administrador, comprueba los volúmenes y la carpeta de datos antes de seguir.
 
 ## Qué protege cada modo
 
@@ -31,6 +41,18 @@ En los modos cifrados, SQLCipher protege `tgvault.db` con una clave aleatoria de
 
 Este cifrado no cubre la sesión de Telegram, las bases originales de T-Drive, las copias antiguas ni los restos que queden en disco. Protégelos también. Sobre las copias, mira [copia completa](README.md#copia-completa).
 
+Las bases de datos de una instalación comparten el administrador y la cuenta de Telegram. Sirven para separar archivos y carpetas, no para conceder permisos a personas distintas. Cada base tiene su propio modo de seguridad. Quitar una copia remota puede impedir la recuperación en otro equipo aunque los documentos sigan en Telegram. Consulta la [gestión de bases de datos](docs/DATABASE_MANAGEMENT.md).
+
+## Integridad
+
+Las comprobaciones adicionales comparan los bytes de los segmentos con las huellas SHA-256 de Telegram. Se conserva la comprobación del bloque contra su huella local y, en los modos cifrados, el navegador sigue autenticando el contenido al abrirlo. Una comprobación manual del servidor no prueba que aún dispongas de la clave de descifrado.
+
+Cuando un archivo importado carece de huella original, la comprobación con el mismo proveedor que sirve el documento solo permite un resultado parcial. Las verificaciones tampoco garantizan que Telegram conserve el documento mañana. Mantén una copia independiente y revisa los [resultados de integridad](docs/INTEGRITY.md).
+
+## Actualizaciones
+
+El servidor consulta la última versión estable a través de la API de GitHub al pulsar **Buscar actualizaciones** o si activas la comprobación automática. Esta opción está desactivada por defecto. GitHub recibe la dirección IP de salida y la petición HTTP. La consulta no incluye los datos de diagnóstico, el contenido de los archivos ni las credenciales de Telegram. La instalación de la nueva versión es manual.
+
 ## Recomendaciones para el servidor
 
 - Usa HTTPS en cuanto accedas desde otro equipo y limita quién puede llegar a la instancia.
@@ -38,7 +60,19 @@ Este cifrado no cubre la sesión de Telegram, las bases originales de T-Drive, l
 - Configura `TD_TRUSTED_PROXIES` solo si controlas el proxy y este fija la IP del cliente. Se usa la última IP de `X-Forwarded-For`.
 - En lecturas parciales de archivos sin cifrar, el servidor puede mantener un bloque en memoria hasta 15 segundos.
 
-Si crees que alguien ha accedido a tu sesión, ciérrala desde los dispositivos de Telegram, detén el servicio, protege la carpeta de datos y cambia el acceso web con `web-setup`.
+Si crees que alguien ha accedido a tu sesión, ciérrala desde los dispositivos de Telegram, detén el servicio, protege la carpeta de datos y cambia el acceso web desde un equipo de confianza.
+
+## Recuperación administrativa
+
+Si has perdido el segundo factor de TGVault, usa un código de recuperación de un solo uso. La contraseña del administrador, el segundo factor de TGVault y las claves de cifrado tienen funciones distintas. Restablecer el acceso web no permite descifrar archivos.
+
+Para instalaciones desde código fuente o Docker, detén primero el servidor y guarda una copia protegida de los datos. Ejecuta los [comandos de administración](README.md#comandos) en el entorno que puede abrir la base activa.
+
+- `web-setup` permite cambiar el usuario y la contraseña de acceso y cierra las sesiones web. Si utilizas un dominio, indica también `--site` con su dirección HTTPS. Se conserva el segundo factor.
+- `network-reset` restablece el acceso local. Si has definido `TD_LISTEN`, revisa también esa variable y los puertos publicados.
+- `privacy-reset --confirm` vuelve a Estándar para las próximas subidas. Cancela las subidas privadas incompletas y deja la sincronización en pausa. Antes de reactivarla, recuerda que en Estándar se publica una copia legible de la base en tu cuenta de Telegram.
+
+Una consola de administrador de Windows no tiene las claves DPAPI de la cuenta del servicio instalado con el MSI. Si no puedes recuperar el acceso, conserva los datos y [restaura en una instalación limpia](README.md#recuperar-en-otro-ordenador) con la misma cuenta de Telegram y, si corresponde, la credencial de cifrado original. La copia remota no incluye transferencias pendientes.
 
 ## Acceso desde la red
 
