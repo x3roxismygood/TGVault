@@ -4,8 +4,43 @@ import sys
 from unittest.mock import Mock
 
 import pytest
+from test_network import request
 
 from drive import service
+from drive.wizard import Wizard
+
+
+@pytest.mark.asyncio
+async def test_docker_setup_restricts_http_to_local_binding(tmp_path, monkeypatch):
+    monkeypatch.setenv("TD_INSTALLATION", "docker")
+    monkeypatch.setenv("TD_LISTEN", "0.0.0.0:5212")
+    monkeypatch.setenv("TD_SITE", "http://127.0.0.1:5212")
+    monkeypatch.setenv("TD_SETUP_LOCAL", "1")
+    monkeypatch.delenv("TD_TRUSTED_PROXIES", raising=False)
+    wizard = Wizard(tmp_path)
+    host = "127.0.0.1:5212"
+    peer = "172.20.0.1"
+    origin = "http://" + host
+    local = request(peer, host=host, Origin=origin)
+    assert wizard.network.check(local) == (True, False)
+    for req in (
+        request(peer, host=host, Origin="http://other.test"),
+        request(peer, host=host, **{"X-Forwarded-For": "127.0.0.1"}),
+        request(peer, host="localhost:5000"),
+        request("203.0.113.12", host=host),
+        request(peer),
+    ):
+        assert (await wizard.guard(req, wizard.static)).status == 403
+    monkeypatch.setenv("TD_SETUP_LOCAL", "0")
+    assert (await wizard.guard(local, wizard.static)).status == 403
+    monkeypatch.setenv("TD_TRUSTED_PROXIES", peer)
+    monkeypatch.setenv("TD_SITE", "https://drive.test")
+    remote = Wizard(tmp_path)
+    proxy = {"X-Forwarded-For": "203.0.113.12", "X-Forwarded-Proto": "https"}
+    assert remote.network.check(request(peer, host="drive.test", **proxy)) == (
+        False,
+        True,
+    )
 
 
 @pytest.mark.asyncio

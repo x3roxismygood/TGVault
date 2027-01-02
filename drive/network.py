@@ -143,8 +143,17 @@ class Network:
         ip = self.remote(req)
         host = req.headers["Host"].lower()
         address, port = req.transport.get_extra_info("sockname")[:2]
+        loopback_port = (
+            self.external
+            and os.getenv("TD_INSTALLATION") == "docker"
+            and os.getenv("TD_SETUP_LOCAL") == "1"
+            and not any(
+                k.lower().startswith(("forwarded", "x-forwarded-")) for k in req.headers
+            )
+            and any(peer in net for net in PRIVATE)
+        )
         local = (
-            peer.is_loopback
+            (peer.is_loopback or loopback_port)
             and not forwarded
             and host
             in {f"{name}:{port}" for name in ("localhost", "127.0.0.1", "[::1]")}

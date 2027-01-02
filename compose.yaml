@@ -1,6 +1,19 @@
 services:
+  setup-directory:
+    build: .
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    entrypoint: ["install", "-d", "-m", "700", "-o", "10001", "-g", "10001", "/setup-token"]
+    volumes:
+      - ./data/setup:/setup-token
   drive:
     build: .
+    depends_on:
+      setup-directory:
+        condition: service_completed_successfully
     restart: unless-stopped
     init: true
     ports:
@@ -8,14 +21,12 @@ services:
     volumes:
       - store:/state
       - keys:/keys
+      - ./data/setup:/setup-token
     environment:
       TD_TRUSTED_PROXIES: ${TD_TRUSTED_PROXIES:-}
       TD_SITE: ${TD_SITE:-http://127.0.0.1:5212}
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5212/api/v4/site/ping',timeout=5)"]
-      interval: 30s
-      timeout: 8s
-      start_period: 30s
+      TD_SETUP_SECRET_FILE: /setup-token/initial.txt
+      TD_SETUP_LOCAL: ${TD_SETUP_LOCAL:-1}
 volumes:
   store:
   keys:

@@ -54,7 +54,7 @@ jobs:
           yarn install --frozen-lockfile --ignore-scripts
           yarn test
           yarn build
-          git diff --exit-code -- ../drive/vault.js
+          git diff --exit-code -- ../drive/vault.js ../drive/setup.js
 
   dependencias:
     runs-on: ubuntu-latest
@@ -84,6 +84,9 @@ jobs:
         run: |
           docker run --rm --entrypoint sh \
             -v "$PWD/tests:/app/tests:ro" -v "$PWD/pytest.ini:/app/pytest.ini:ro" \
+            -v "$PWD/tools:/app/tools:ro" -v "$PWD/README.md:/app/README.md:ro" \
+            -v "$PWD/CHANGELOG.md:/app/CHANGELOG.md:ro" -v "$PWD/SECURITY.md:/app/SECURITY.md:ro" \
+            -v "$PWD/CONTRIBUTING.md:/app/CONTRIBUTING.md:ro" \
             -v "$PWD/requirements-dev.txt:/app/requirements-dev.txt:ro" \
             tgvault-ci -ec '
               python -m pip install --user -r requirements-dev.txt
