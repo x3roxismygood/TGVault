@@ -169,7 +169,15 @@ def credentials(db, username, password, site):
 
 
 async def setup(
-    home, username, password, site, source=None, *, restore=None, master_key=None
+    home,
+    username,
+    password,
+    site,
+    source=None,
+    *,
+    restore=None,
+    master_key=None,
+    onboarding=False,
 ):
     if (home / "instance").exists():
         raise ValueError("Ya existe una instancia. Se ha conservado")
@@ -204,6 +212,10 @@ async def setup(
                     json.dumps([None, None, 0, file_hash(root / "restore.tgv")]),
                 )
             credentials(db, username, password, site)
+            if onboarding:
+                with db:
+                    set_meta(db, "setup_stage", "api")
+                    set_meta(db, "index_sync", 0)
         root.rename(home / "instance")
 
 
@@ -1234,6 +1246,7 @@ def listen_address():
 @asynccontextmanager
 async def running(root, db, remote):
     gw = Gateway(root, db, remote)
+    gw.changed = asyncio.Event()
     with zipfile.ZipFile(WEB) as archive:
         ui = UI(gw, archive)
         app = web.Application(

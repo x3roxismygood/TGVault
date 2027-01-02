@@ -16,6 +16,7 @@ from .browser import FRONTEND
 from .catalog import DB_NAME, OLD_DB, meta, open_db, set_meta
 from .database import DB_ERRORS
 from .database import connect as connect_db
+from .indexes import active_root
 from .telegram import (
     AUTH_ERRORS,
     WAITS,
@@ -126,7 +127,11 @@ async def serve(root, db, start):
                 if time.monotonic() >= cleanup:
                     gw.clean()
                     cleanup = time.monotonic() + 300
-                await asyncio.sleep(3)
+                try:
+                    await asyncio.wait_for(gw.changed.wait(), 3)
+                except TimeoutError:
+                    continue
+                return
         finally:
             task.cancel()
             with suppress(asyncio.CancelledError):
@@ -172,7 +177,7 @@ async def existing_server(root):
     return None
 
 
-async def main():
+async def main(argv=None):
     parser = argparse.ArgumentParser(description="TGVault")
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
@@ -199,13 +204,16 @@ async def main():
     sub.add_parser("purge").add_argument(
         "--confirm", action="store_true", required=True
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.action == "init" and args.master_key and not args.restore_index:
         parser.error("Usa --restore-index y --master-key juntos")
     home = Path(os.getenv("TD_HOME", "state")).resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
-    root = home / "instance"
-    if args.action != "init" and not database_path(root).is_file():
+    root = active_root(home)
+    if (
+        args.action not in ("init", "start", "serve")
+        and not database_path(root).is_file()
+    ):
         raise ValueError("Ejecuta init antes de continuar")
     if args.action == "status":
         status(root)
@@ -235,6 +243,40 @@ async def main():
             input("Pulsa Intro para cerrar esta ventana. El servidor seguirá activo.")
         return
     try:
+        if args.action in ("serve", "start"):
+            from .wizard import run
+
+            if not root.exists():
+                if (home / "catalogs").exists() or (home / "active").exists():
+                    raise ValueError("No se encuentra la instalación anterior")
+                await run(home, args.action == "start")
+            elif not database_path(root).is_file():
+                raise ValueError("Instalación incompleta. Revisa la base de datos")
+            elif (root / DB_NAME).is_file():
+                with closing(connect_db(root / DB_NAME, readonly=True)) as existing:
+                    pending = meta(existing, "setup_stage")
+                    if not meta(existing, "initialized") or not meta(
+                        existing, "password"
+                    ):
+                        raise ValueError(
+                            "Instalación incompleta. Revisa la base de datos"
+                        )
+                if pending:
+                    await run(home, args.action == "start")
+            while True:
+                root = active_root(home)
+                with closing(open_db(root)) as db:
+                    if (
+                        not meta(db, "initialized")
+                        or not meta(db, "password")
+                        or meta(db, "setup_stage")
+                    ):
+                        raise ValueError(
+                            "Instalación incompleta. Revisa la base de datos"
+                        )
+                    await serve(root, db, args.action == "start")
+                if active_root(home) == root:
+                    return
         if args.action == "init":
             if root.exists():
                 raise ValueError("Ya existe una instancia. Se ha conservado")
@@ -314,8 +356,6 @@ async def main():
                     "Subidas privadas incompletas canceladas. Modo Estándar activo. La sincronización queda pausada hasta que la actives en Preferencias."
                 )
                 return
-            if args.action in ("serve", "start"):
-                return await serve(root, db, args.action == "start")
             async with connect(
                 root, db, args.action, getattr(args, "qr", False)
             ) as remote:

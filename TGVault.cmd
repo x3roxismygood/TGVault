@@ -20,10 +20,6 @@ if not "%~1"=="" (
   if errorlevel 1 goto failed
   exit /b 0
 )
-if not exist "%TD_HOME%\instance" (
-  "%PY%" -m drive init
-  if errorlevel 1 goto failed
-)
 title TGVault - Servidor
 "%PY%" -m drive start
 if errorlevel 1 goto failed

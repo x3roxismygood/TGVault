@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "build": "esbuild preferences.mjs --bundle --platform=browser --target=es2022 --minify --outfile=../drive/vault.js",
+    "build": "esbuild preferences.mjs --bundle --platform=browser --target=es2022 --minify --outfile=../drive/vault.js && esbuild setup.mjs --bundle --format=esm --platform=browser --target=es2022 --minify --outfile=../drive/setup.js",
     "test": "node --test keys.test.mjs worker.test.mjs"
   },
   "dependencies": {
