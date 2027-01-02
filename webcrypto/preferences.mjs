@@ -50,9 +50,13 @@ window.tgvLanguage = (language, messages) => {
     warn(t.unlock);
   }
   document.querySelector('meta[name="description"]').content = t.description;
-  const code = document.getElementById("tgv-code");
-  if (code) code.placeholder = t.code;
-  if (!panel?.isConnected) return updatePanel();
+  showFactor();
+  refreshBadges();
+  if (!panel?.isConnected) {
+    const node = document.querySelector("tgv-privacy");
+    if (node) mount(node);
+    return;
+  }
   translate(panel);
   for (const input of panel.querySelectorAll("input")) input.setCustomValidity("");
   if (!settings) return;
@@ -94,6 +98,7 @@ function lock() {
   clear(signing);
   signing = undefined;
   pair = undefined;
+  refreshBadges();
   render();
 }
 window.addEventListener("pagehide", () => {
@@ -808,6 +813,7 @@ async function change(action, mode, next, form, migration) {
     pair = next;
     delete pair.master;
     signing = signer;
+    refreshBadges();
   } else clear(signer);
   if (action === "activate") channel?.postMessage("lock");
   await policy();
@@ -1105,8 +1111,7 @@ function sessions(node) {
   }
 }
 
-async function mount(stack) {
-  const node = document.createElement("tgv-privacy");
+async function mount(node) {
   panel = node;
   settings = undefined;
   node.innerHTML = markup;
@@ -1116,7 +1121,6 @@ async function mount(stack) {
   ), true);
   node.addEventListener("input", e => e.target.setCustomValidity?.(""));
   node.inert = true;
-  stack.prepend(node);
   const form = node.querySelector("#security-mode"),
     out = form.querySelector("output");
   const { key, pass, repeat } = form.elements;
@@ -1257,6 +1261,7 @@ async function mount(stack) {
           await watchSession();
           pair = next;
           delete pair.master;
+          refreshBadges();
         } else throw Error(t.wrongMode);
         document.getElementById("tgv-warning")?.remove();
         if (mode.startsWith("old-") || mode === settings.mode) cancel();
@@ -1299,39 +1304,41 @@ async function mount(stack) {
 }
 
 function showFactor() {
-  const password = document.getElementById("password");
-  if (!password || !totp || document.getElementById("tgv-code") || !t) return;
-  const code = document.createElement("input");
+  const slot = document.querySelector("tgv-otp");
+  if (!slot || !t) return;
+  if (!totp) return slot.replaceChildren();
+  const code = slot.querySelector("input") || document.createElement("input");
   code.type = "password";
   code.autocomplete = "one-time-code";
   code.placeholder = t.code;
+  code.setAttribute("aria-label", t.code);
   code.id = "tgv-code";
-  code.style.cssText = "width:100%;padding:16px;border:1px solid var(--line);border-radius:6px;background:transparent;color:inherit";
-  password.closest(".MuiFormControl-root")?.after(code);
+  if (!code.isConnected) slot.append(code);
 }
 
-function updatePanel() {
-  if (!t) return;
-  showFactor();
-  if (panel && !panel.isConnected) {
+customElements.define("tgv-otp", class extends HTMLElement {
+  connectedCallback() { showFactor(); }
+});
+
+customElements.define("tgv-privacy", class extends HTMLElement {
+  connectedCallback() {
+    if (t && panel !== this) mount(this);
+  }
+  disconnectedCallback() {
+    if (panel !== this) return;
     clearTimeout(enrollmentTimer);
     discardMigration();
     archive = null;
     panel = undefined;
   }
-  for (const badge of document.querySelectorAll("[data-tgv-key]")) {
-    const label = badge.querySelector(".MuiChip-label");
-    if (label) label.dataset.tgvState = pair?.id === badge.dataset.tgvKey ? t.opened : t.locked;
-  }
-  if (
-    location.pathname !== "/settings" ||
-    new URLSearchParams(location.search).get("tab") !== "preference" ||
-    panel?.isConnected
-  )
-    return;
-  const stack = document
-    .querySelector('.MuiContainer-root [data-tgv-theme]')
-    ?.closest(".MuiStack-root");
-  if (stack) mount(stack);
+});
+
+window.tgvBadge = badge => {
+  if (!badge?.dataset.tgvKey || !t) return;
+  const label = badge.querySelector(".MuiChip-label");
+  if (label) label.dataset.tgvState = pair?.id === badge.dataset.tgvKey ? t.opened : t.locked;
+};
+
+function refreshBadges() {
+  for (const badge of document.querySelectorAll("[data-tgv-key]")) window.tgvBadge(badge);
 }
-new MutationObserver(updatePanel).observe(document.body, { subtree: true, childList: true });

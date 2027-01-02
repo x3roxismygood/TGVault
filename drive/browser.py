@@ -7,10 +7,11 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import compat
 from .catalog import LEGACY_SCHEME
 from .i18n import LANGUAGES, label, language
 
-FRONTEND = {"name": "tgvault", "version": "4.20.0"}
+FRONTEND = {"name": "tgvault", "version": compat.installed_version()}
 
 LOCALES = {
     "locales/" + path.parent.name + "/" + path.name: path.read_bytes()
@@ -24,8 +25,30 @@ def asset_prefix(archive):
     with archive.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256")
     digest.update(Path(__file__).read_bytes())
+    digest.update(Path(compat.__file__).read_bytes())
     digest.update(LEGACY_SCHEME.encode())
     return f"assets/tgvault-{digest.hexdigest()[:16]}/"
+
+
+def render_page(shell, prefix, sidebar, description, client):
+    compat.entry_script(shell)
+    html = shell.replace(b"/assets/", b"/" + prefix.encode())
+    # El módulo inicia las traducciones y necesita que vault.js ya esté cargado.
+    html = html.replace(b'<script async type="module"', b'<script type="module"', 1)
+    html = html.replace(b"<head>", b"<head>" + LINK_UPGRADE.encode(), 1)
+    for key, value in {
+        "siteName": "TGVault",
+        "siteDes": description,
+        "siteScript": sidebar.replace("{homeRoutes}", json.dumps(compat.HOME_ROUTES))
+        + f'<script src="/brand/vault.js?v={{version}}" data-session="{LEGACY_SCHEME}_session"></script>',
+        "pwa_small_icon": "/brand/favicon.ico",
+        "pwa_medium_icon": "/brand/192.png",
+    }.items():
+        html = html.replace(("{" + key + "}").encode(), value.encode())
+    html = html.replace(b''' media="print" onload="this.media='all'"''', b"")
+    html = html.replace(b",maximum-scale=1,minimum-scale=1,shrink-to-fit=no", b"")
+    revision = hashlib.sha256(html + client).hexdigest()[:16]
+    return html.replace(b"{version}", revision.encode()), revision
 
 
 def streaming_upload(content):
@@ -150,7 +173,7 @@ def file_details(content):
         (b"v=m.useMemo(()=>Aj(t),[t])", b"v=useFileBadges(t)"),
         (
             b"d.map(x=>l.jsx(Du,",
-            b'd.map(x=>x.protection?l.jsx(Z2,{size:"small",label:x.protection,"data-tgv-key":x.recipient}, "protection"):l.jsx(Du,',
+            b'd.map(x=>x.protection?l.jsx(Z2,{size:"small",label:x.protection,"data-tgv-key":x.recipient,ref:window.tgvBadge}, "protection"):l.jsx(Du,',
         ),
     ):
         if content.count(old) != 1:
@@ -225,8 +248,19 @@ def read_asset(assets, name, prefix):
                 raise ValueError("Ha cambiado la lectura de PDF")
             content = content.replace(fetch, b"window.parent." + fetch)
         if name.startswith("assets/index-"):
-            if b"application:fileManager.basicInfo" in content:
+            if (
+                b"application:fileManager.basicInfo" in content
+                or b'"/session/prepare"' in content
+            ):
                 content = streaming_upload(file_details(content))
+                content = compat.login(content)
+                content = content.replace(
+                    b"c.showResetThumb=c.hasFile", b"c.showResetThumb=false&&c.hasFile"
+                )
+                content = content.replace(
+                    b"c.showMore=c.showVersionControl||c.showManageShares||c.showCreateArchive||c.showDirectLinkManagement||c.showResetThumb",
+                    b"c.showMore=false",
+                )
             # El cliente guarda los idiomas en local durante siete días.
             content = (
                 content.replace(b"backends:[d3,a3]", b"backends:[a3]")
@@ -313,25 +347,13 @@ def read_asset(assets, name, prefix):
                     )
                     + UPLOAD_BUTTON
                 )
-            content = content.replace(
-                b'id:"email",type:"email",name:"email"',
-                b'id:"username",type:"text",name:"username"',
-            ).replace(b'"login.email"', b'"setting.userName"')
-            content = content.replace(
-                b'"/session/prepare",{params:{email:',
-                b'"/session/prepare",{params:{username:',
-            )
-            # Icono Person de la misma versión de la interfaz.
-            content = content.replace(
-                b'icon:l.jsx(P2,{}),autoComplete:"username webauthn"',
-                b'icon:l.jsx(aSe,{}),autoComplete:"username webauthn"',
-            )
         if name.startswith("assets/DarkThemeSwitcher-"):
             content = content.replace(
                 b'"aria-label":"Platform"',
                 b'"data-tgv-theme":"","aria-label":o("setting.darkMode")',
             )
         if name.startswith("assets/Pages-"):
+            content = compat.settings(content)
             content = (
                 content.replace(b'"setting.useGravatar"', b'"fileManager.delete"')
                 .replace(
@@ -361,9 +383,19 @@ def read_asset(assets, name, prefix):
                     f'"aria-label":"{original}"'.encode(),
                     f'"aria-label":window.tgvText("{key}")'.encode(),
                 )
-            content = content.replace(
-                b"K,{onClick:r=>s(en(Z.main,r))",
-                b'K,{"aria-label":t("fileManager.new"),onClick:r=>s(en(Z.main,r))',
+            content = (
+                content.replace(
+                    b"K,{onClick:r=>s(en(Z.main,r))",
+                    b'K,{"aria-label":t("fileManager.new"),onClick:r=>s(en(Z.main,r))',
+                )
+                .replace(
+                    b"onClick:r=>s(en(Z.main,r))",
+                    b'"data-tgv-new":"",onClick:r=>s(en(Z.main,r))',
+                )
+                .replace(
+                    b'e.jsxs(ee,{onClick:u,children:[e.jsx(de,{children:e.jsx(Ti,{fontSize:"small"})}),e.jsx(X,{children:a("navbar.myProfile")})]}),',
+                    b"",
+                )
             )
             # El Tooltip original envuelve la casilla. Separarlo para que tocar la ayuda no la marque.
             content = (

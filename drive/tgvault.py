@@ -37,16 +37,16 @@ from .backup import (
     sealed_header,
 )
 from .browser import (
-    LINK_UPGRADE,
+    FRONTEND,
     LOCALES,
     UPDATE_PAGE,
     asset_prefix,
     read_asset,
     refresh_ui,
+    render_page,
 )
 from .catalog import (
     BLOCK,
-    LEGACY_SCHEME,
     child,
     configure,
     copy_index,
@@ -56,6 +56,7 @@ from .catalog import (
     open_db,
     set_meta,
 )
+from .compat import HOME_ROUTES, WEB
 from .database import DB_ERRORS, INTEGRITY_ERRORS
 from .files import (
     EXTS,
@@ -88,17 +89,7 @@ from .transfers import Download
 
 DEFAULT_PORT = 5212
 DESCRIPTION = "Tus archivos en Telegram"
-WEB = Path(__file__).resolve().parents[1] / "vendor/cloudreve-ui/web.zip"
 DESIGN = WEB.parents[2] / "Design"
-HOME_ROUTES = (
-    "/shares",
-    "/downloads",
-    "/tasks",
-    "/connect",
-    "/session/signup",
-    "/session/reset",
-    "/profile/owner",
-)
 SIDEBAR = Path(__file__).with_name("sidebar.html").read_text(encoding="utf-8")
 CLIENT = Path(__file__).with_name("vault.js").read_bytes()
 WORKER = Path(__file__).with_name("vault-worker.js").read_bytes()
@@ -241,73 +232,9 @@ def profile_photo(body):
         raise ValueError("La foto no es válida") from exc
 
 
-class UI:
-    def __init__(self, gw, assets):
-        self.gw, self.db, self.assets = gw, gw.db, assets
-        self.login_lock = asyncio.Lock()
-        self.failures = {}
-        self.network = Network(self.db, *listen_address())
-        self.links = {}
-        self.downloads = {}
-        self.legacy_transfers = 0
-        self.privacy = Preferences(self.db)
-        self.site = meta(self.db, "site")
-        self.prefix = asset_prefix(WEB)
-        self.index = assets.read("index.html").replace(
-            b"/assets/", b"/" + self.prefix.encode()
-        )
-        # El módulo inicia las traducciones y necesita que vault.js ya esté cargado.
-        self.index = self.index.replace(
-            b'<script async type="module"', b'<script type="module"', 1
-        )
-        self.index = self.index.replace(b"<head>", b"<head>" + LINK_UPGRADE.encode(), 1)
-        for key, value in {
-            "siteName": "TGVault",
-            "siteDes": DESCRIPTION,
-            "siteScript": SIDEBAR.replace("{homeRoutes}", json.dumps(HOME_ROUTES))
-            + f'<script src="/brand/vault.js?v={{version}}" data-session="{LEGACY_SCHEME}_session"></script>',
-            "pwa_small_icon": "/brand/favicon.ico",
-            "pwa_medium_icon": "/brand/192.png",
-        }.items():
-            self.index = self.index.replace(("{" + key + "}").encode(), value.encode())
-        # Cargar las hojas directamente evita los dos manejadores onload en línea.
-        self.index = self.index.replace(
-            b''' media="print" onload="this.media='all'"''', b""
-        )
-        self.version = sha(self.index + CLIENT)[:16]
-        self.index = self.index.replace(b"{version}", self.version.encode())
-        hashes = [
-            "'sha256-"
-            + base64.b64encode(
-                hashlib.sha256(script.replace(b"\r\n", b"\n")).digest()
-            ).decode()
-            + "'"
-            for script in re.findall(rb"<script>(.*?)</script>", self.index, re.DOTALL)
-        ]
-        self.policy = (
-            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; "
-            "form-action 'self'; worker-src 'self' blob:; script-src 'self' "
-            + " ".join(hashes)
-        )
-        if not meta(self.db, "password"):
-            raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
-
-    async def security_headers(self, request, response):
-        if request.get(HTTPS) and not request.get(LOCAL):
-            response.headers["Strict-Transport-Security"] = "max-age=31536000"
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        if response.content_type == "text/html":
-            viewer = request.path == "/pdfviewer.html"
-            policy = self.policy
-            if viewer:
-                policy = policy.replace(
-                    "frame-ancestors 'none'", "frame-ancestors 'self'"
-                )
-            response.headers.setdefault(
-                "X-Frame-Options", "SAMEORIGIN" if viewer else "DENY"
-            )
-            response.headers.setdefault("Content-Security-Policy", policy)
+class Account:
+    def __init__(self, db):
+        self.db = db
 
     def user(self):
         username = meta(self.db, "username")
@@ -400,6 +327,55 @@ class UI:
                 return False
             del self.failures[ip]
             return True
+
+
+class UI(Account):
+    def __init__(self, gw, assets):
+        self.gw, self.db, self.assets = gw, gw.db, assets
+        self.login_lock = asyncio.Lock()
+        self.failures = {}
+        self.network = Network(self.db, *listen_address())
+        self.links = {}
+        self.downloads = {}
+        self.legacy_transfers = 0
+        self.privacy = Preferences(self.db)
+        self.site = meta(self.db, "site")
+        self.prefix = asset_prefix(WEB)
+        self.index, self.version = render_page(
+            assets.read("index.html"), self.prefix, SIDEBAR, DESCRIPTION, CLIENT
+        )
+        hashes = [
+            "'sha256-"
+            + base64.b64encode(
+                hashlib.sha256(script.replace(b"\r\n", b"\n")).digest()
+            ).decode()
+            + "'"
+            for script in re.findall(rb"<script>(.*?)</script>", self.index, re.DOTALL)
+        ]
+        self.policy = (
+            "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; "
+            "form-action 'self'; worker-src 'self' blob:; script-src 'self' "
+            + " ".join(hashes)
+        )
+        if not meta(self.db, "password"):
+            raise ValueError("Ejecuta web-setup para configurar la cuenta web local")
+
+    async def security_headers(self, request, response):
+        if request.get(HTTPS) and not request.get(LOCAL):
+            response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        if response.content_type == "text/html":
+            viewer = request.path == "/pdfviewer.html"
+            policy = self.policy
+            if viewer:
+                policy = policy.replace(
+                    "frame-ancestors 'none'", "frame-ancestors 'self'"
+                )
+            response.headers.setdefault(
+                "X-Frame-Options", "SAMEORIGIN" if viewer else "DENY"
+            )
+            response.headers.setdefault("Content-Security-Policy", policy)
 
     @web.middleware
     async def guard(self, request, handler):
@@ -683,7 +659,7 @@ class UI:
             return web.FileResponse(DESIGN / BRAND["brand/192.png"], headers=headers)
         try:
             if op == "GET site/ping":
-                return reply("4.20.0")
+                return reply(FRONTEND["version"])
             if op.startswith("GET site/config/"):
                 cfg = {
                     "title": "TGVault",
@@ -1277,6 +1253,7 @@ async def running(root, db, remote):
                     await renewal
         finally:
             await runner.cleanup()
+            await gw.integrity.close()
             ahead = gw.ahead
             gw.clear_cache()
             if ahead:

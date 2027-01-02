@@ -9,9 +9,29 @@
     --accent: #4DB8EE;
     --secondary: #A7AEBA;
   }
-  body :focus-visible:not(.MuiMenu-paper), body .MuiButtonBase-root.Mui-focusVisible {
+  /* El fieldset de MUI ya rodea el campo y sus adornos al enfocar. */
+  body :is(a, button, summary, input, select, textarea, [tabindex]):focus-visible:not(.MuiMenu-paper, .MuiOutlinedInput-input),
+  body .MuiButtonBase-root.Mui-focusVisible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  body .MuiOutlinedInput-root.Mui-focused:not(.Mui-error) .MuiOutlinedInput-notchedOutline {
+    border-color: var(--accent);
+  }
+  body .MuiInputLabel-root.Mui-focused:not(.Mui-error) { color: var(--accent); }
+  tgv-otp:empty { display: none; }
+  tgv-otp #tgv-code {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 16px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
   }
   body .MuiTypography-h4 { font-size: 24px; font-weight: bold; }
   body .MuiDialogTitle-root { font-size: 20px; font-weight: bold; }
@@ -48,7 +68,7 @@
   .MuiBox-root:has(> img[src^="/brand/"]) > button { position: absolute; right: -12px; }
   .MuiPaper-root > .MuiBox-root > img.MuiBox-root[src^="/brand/"] {
     width: 208px;
-    max-width: none;
+    max-width: 100%;
     max-height: none;
     height: auto;
     object-fit: contain;
@@ -122,6 +142,16 @@
   @media (pointer: coarse) {
     .MuiMenu-paper .MuiMenuItem-root { min-height: 44px; padding-inline: 12px; }
   }
+  @media (max-width: 340px) {
+    .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) {
+      flex-direction: column-reverse;
+      gap: 4px;
+    }
+    .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) > button {
+      position: static;
+      align-self: flex-end;
+    }
+  }
   @media (max-width: 599px) {
     .MuiPaper-root > .MuiBox-root:has(> img[src^="/brand/"]) > button {
       right: -16px;
@@ -179,14 +209,6 @@
     display: none;
   }
 
-  /* Bajo el apodo hay dos filas con UID, fecha, grupo y página pública. */
-  .MuiFormControl-root:has(#password) a[href="#"],
-  :is([role="tab"], #tabMore [role="menuitem"]):has(path[d^="M12 2a4 4 0 0 1 4 4v2h1.75"]),
-  .MuiPopover-root :is(button, [role="menuitem"]):has(path[d^="M10.55 2.532a2.25"]),
-  .MuiContainer-root .MuiGrid2-grid-md-12:has(input[type="text"]:disabled),
-  .MuiGrid2-grid-md-12:has(input[maxlength="255"]) ~ .MuiGrid2-container,
-  .MuiContainer-root .MuiGrid2-container:has(button[value="dark"]) + .MuiGrid2-container,
-  .MuiContainer-root .MuiGrid2-container:has(> .MuiGrid2-grid-md-8 input[type="checkbox"]),
   #viewOption .MuiBox-root:has([value="grid"]) + .MuiCollapse-root {
     display: none;
   }
@@ -274,21 +296,11 @@
   }
   .MuiTooltip-arrow.tgv-delete-arrow { color: #323842; }
 
-  /* Con los permisos de TGVault, Más solo ofrece restablecer miniaturas. */
-  [role="menuitem"]:has(path[d^="M16.5 2a5.5 5.5 0 0 0-5.348"]),
-  [role="menuitem"]:has(path[d^="M12 6.5a5.5 5.5 0 1 0-11"]) {
-    display: none;
-  }
-
-  /* The client updates theme-color on manual theme changes too. Match the
-     Add icon so Empty trash, which shares this slot, keeps its own style. */
-  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header
-  :is(.MuiButton-containedPrimary, .MuiIconButton-root):has(path[d^="M11.883 3.007 12 3"]) {
+  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header [data-tgv-new] {
     background-color: #54B6EB;
     color: #171A1F;
   }
-  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header
-  :is(.MuiButton-containedPrimary, .MuiIconButton-root):has(path[d^="M11.883 3.007 12 3"]):hover {
+  html:has(meta[name="theme-color"][content="#F4F5F7" i]) header [data-tgv-new]:hover {
     background-color: #37A9E7;
   }
 </style>
