@@ -917,10 +917,15 @@ async def test_protected_download(
                 monkeypatch.setattr(
                     tgvault, "WORKER", tgvault.WORKER + b"\n// " + stage.encode()
                 )
-                await updater.evaluate("""async () => {
-                    const reg = await navigator.serviceWorker.ready;
-                    await reg.update();
-                }""")
+                # La instalación espera a que se libere el bloqueo de la transferencia.
+                async with asyncio.timeout(15):
+                    await updater.evaluate("""async () => {
+                        const reg = await navigator.serviceWorker.ready;
+                        await new Promise((resolve, reject) => {
+                            reg.addEventListener("updatefound", () => resolve(), { once: true });
+                            reg.update().catch(reject);
+                        });
+                    }""")
                 changes.append(stage)
 
             async def during_upload(gw, uid, index, body, sealed):
