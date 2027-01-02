@@ -26,6 +26,7 @@ import pyvips
 from aiohttp import web
 from cryptography.exceptions import InvalidTag
 
+from .about import About
 from .account import factor, replace_codes, verify_factor
 from .backup import (
     SQLITE,
@@ -335,6 +336,7 @@ class UI(Account):
         self.login_lock = asyncio.Lock()
         self.failures = {}
         self.network = Network(self.db, *listen_address())
+        self.about = About(gw)
         self.links = {}
         self.downloads = {}
         self.legacy_transfers = 0
@@ -792,6 +794,8 @@ class UI(Account):
 
     async def files(self, req, op, sid):
         db = self.db
+        if op in ("GET site/about", "POST site/about", "PUT site/about"):
+            return await self.about.handle(req)
         if meta(db, "mode") in ("enhanced", "maximum") and not meta(db, "recipient"):
             raise web.HTTPConflict(text=label("missingKey"))
         if op == "GET user/me" or op == "GET user/info/owner":
@@ -1244,6 +1248,7 @@ async def running(root, db, remote):
         await runner.setup()
         try:
             await ui.network.start(runner)
+            await ui.about.start()
             renewal = asyncio.create_task(ui.network.renew(gw.policy_lock))
             try:
                 yield ui.site, gw
@@ -1253,6 +1258,7 @@ async def running(root, db, remote):
                     await renewal
         finally:
             await runner.cleanup()
+            await ui.about.close()
             await gw.integrity.close()
             ahead = gw.ahead
             gw.clear_cache()

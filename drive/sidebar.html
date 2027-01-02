@@ -19,6 +19,45 @@
     border-color: var(--accent);
   }
   body .MuiInputLabel-root.Mui-focused:not(.Mui-error) { color: var(--accent); }
+  tgv-about {
+    display: block;
+    max-width: 840px;
+    overflow-wrap: anywhere;
+    font: 14px/1.5 Helvetica, Arial, sans-serif;
+    & > :is(section, details) { border-bottom: 1px solid var(--line); padding-block: 16px; }
+    & > section:first-child { padding-top: 0; }
+    & img { display: block; width: min(212px, 100%); margin-bottom: 16px; }
+    & img.dark, & [hidden], & :is(p, dl):empty { display: none; }
+    & h2 { font-size: 20px; margin: 0 0 8px; }
+    & p { margin: 8px 0; }
+    & dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+    & dd { margin: 0; }
+    & dt, & footer { color: var(--secondary); }
+    & footer { font-size: 13px; padding-block: 8px; }
+    & nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(224px, 100%), 1fr)); }
+    & div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+    & :is(button, summary, label, a) { min-height: 44px; cursor: pointer; }
+    & summary { padding-block: 12px; font-weight: bold; }
+    & :is(label, a) { display: flex; gap: 8px; align-items: center; width: fit-content; }
+    & :is(a, summary) { color: var(--accent); text-decoration: none; }
+    & a:hover { text-decoration: underline; }
+    & svg { flex: none; }
+    & input { margin: 0; accent-color: var(--accent); }
+    & button {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 6px;
+      font: inherit;
+      background: #199DE3;
+      color: #171A1F;
+    }
+    & button:disabled { cursor: wait; opacity: .7; }
+    & pre { white-space: pre-wrap; max-height: 50vh; overflow: auto; font-size: 13px; }
+  }
+  html:has(meta[name="theme-color"][content="#20242B" i]) tgv-about {
+    & img.light { display: none; }
+    & img.dark { display: block; }
+  }
   tgv-otp:empty { display: none; }
   tgv-otp #tgv-code {
     display: block;

@@ -6,6 +6,9 @@ LANGUAGES = {
     path.stem: json.loads(path.read_text(encoding="utf-8"))
     for path in Path(__file__).with_name("locales").glob("*.json")
 }
+for directory in Path(__file__).parent.glob("*_locales"):
+    for path in directory.glob("*.json"):
+        LANGUAGES[path.stem].update(json.loads(path.read_text(encoding="utf-8")))
 language = ContextVar("language", default="es-ES")
 ERRORS = {
     **{text: key for key, text in LANGUAGES["es-ES"].items() if isinstance(text, str)},

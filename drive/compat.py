@@ -89,6 +89,24 @@ def settings(content):
     content = replace_once(
         content, language, b'e.jsx("tgv-privacy",{}),' + language, "Preferencias"
     )
+    tab = rb'\{label:t\("application:setting.security"\),value:"security",icon:e.jsx\([\w$]+,\{\}\)\}'
+    view = b'i=="security"&&e.jsx(wi,{setting:u,setSetting:p})'
+    history = b"[i,o]=jn(_t)"
+    if (
+        len(re.findall(tab, content)) == 1
+        and content.count(view) == 1
+        and content.count(history) == 1
+    ):
+        content = content.replace(history, b'[i,o]=jn(_t,{history:"push"})')
+        content = re.sub(
+            tab,
+            b'{label:t("application:tgvault.about"),value:"about",icon:e.jsx("svg",{'
+            b'width:20,height:20,viewBox:"0 0 24 24",fill:"currentColor","aria-hidden":true,'
+            b'children:e.jsx("path",{d:"M11 17h2v-6h-2v6zm1-15a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zM11 9h2V7h-2z"})})}',
+            content,
+        ).replace(
+            view, b'i=="about"&&e.jsx("tgv-about",{},t("application:tgvault.about"))'
+        )
     # Estas opciones no están disponibles en TGVault. No identificar filas
     # por el orden en la cuadrícula ni por los textos traducidos.
     for key in (
@@ -105,4 +123,16 @@ def settings(content):
             rb"false&&\g<0>",
             content,
         )
+    return content
+
+
+def adapt_menu(content):
+    api = b"function Ee(e,t,n=$e){return async(r,o)=>"
+    if content.count(api) != 1:
+        raise ValueError("Ha cambiado el cliente HTTP de la interfaz")
+    content = content.replace(
+        api,
+        b'window.tgvAboutCall=(method,data,license)=>lc.dispatch(Ee("/site/about",{method,data,params:license?{license}:undefined},{...$e,bypassSnackbar:()=>true}));'
+        + api,
+    )
     return content

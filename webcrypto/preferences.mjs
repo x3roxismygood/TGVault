@@ -1,3 +1,4 @@
+import "./about.mjs";
 import { upload } from "./upload.mjs";
 import { beginUpload, download, transfers, workerProgress } from "./transfers.mjs";
 import { bytesToHex as hex } from "@noble/hashes/utils.js";

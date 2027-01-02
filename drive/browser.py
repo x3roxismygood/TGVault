@@ -253,7 +253,7 @@ def read_asset(assets, name, prefix):
                 or b'"/session/prepare"' in content
             ):
                 content = streaming_upload(file_details(content))
-                content = compat.login(content)
+                content = compat.adapt_menu(compat.login(content))
                 content = content.replace(
                     b"c.showResetThumb=c.hasFile", b"c.showResetThumb=false&&c.hasFile"
                 )
